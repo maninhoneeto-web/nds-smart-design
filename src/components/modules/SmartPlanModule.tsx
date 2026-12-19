@@ -30,6 +30,7 @@ import {
   loadFloorPlanBackground,
   saveFloorPlanBackground,
 } from '../../lib/floorPlanBgStore';
+import { formatIntBR, formatNumberBR } from '../../lib/formatters';
 import { exportFloorPlanPdf } from '../../lib/pdfExport';
 import type {
   CableCategory,
@@ -385,7 +386,7 @@ export function SmartPlanModule({
     onChangeFloorPlan({ ...fp, scaleMetersPerPx: newScale, cables: updatedCables });
     setScalePoints([]);
     setTool('select');
-    showToast(`Escala calibrada: ${(1 / newScale).toFixed(1)} px = 1 metro.`);
+    showToast(`Escala calibrada: ${formatNumberBR(1 / newScale, 1)} px = 1 metro.`);
   };
 
   const placeNodeAt = (type: FloorNode['type'], rawPt: Pt, groupId?: string) => {
@@ -659,19 +660,19 @@ export function SmartPlanModule({
   return (
     <div className="space-y-4">
       {/* Top 4-step workflow bar */}
-      <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
-          <span className="font-display text-sm font-bold text-[#0B1B34] mr-1">NDS Smart Plan</span>
+      <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]">
+          <span className="font-display text-sm font-bold text-[#0B1B34]">NDS Smart Plan</span>
           <span className="text-slate-300 hidden sm:inline">|</span>
-          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">1.</strong> Planta e Escala</span>
+          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">1.</strong> Escala</span>
           <span className="text-slate-300">→</span>
           <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">2.</strong> Posicionar</span>
           <span className="text-slate-300">→</span>
           <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">3.</strong> Cabear</span>
           <span className="text-slate-300">→</span>
-          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">4.</strong> Exportar A4/A3</span>
+          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">4.</strong> PDF A4/A3</span>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           <input
             ref={fileInputRef}
             type="file"
@@ -684,23 +685,28 @@ export function SmartPlanModule({
             }}
           />
           <button
-            className={btnSecondaryCls}
+            className={`${btnSecondaryCls} px-2.5 py-1.5 text-xs`}
             onClick={() => fileInputRef.current?.click()}
             disabled={importingBg}
+            title="Importar planta baixa em PDF, PNG ou JPG"
           >
-            <Upload className="w-4 h-4" />
-            {importingBg ? 'Importando…' : 'Importar PDF/PNG/JPG'}
+            <Upload className="w-3.5 h-3.5" />
+            {importingBg ? 'Importando…' : 'Importar Planta'}
           </button>
-          <button className={btnSecondaryCls} onClick={() => { onSyncProjectFromPlan(); showToast('Cálculos do projeto atualizados com os dados da planta!'); }}>
-            <RefreshCw className="w-4 h-4" />
-            Sincronizar Projeto
+          <button
+            className={`${btnSecondaryCls} px-2.5 py-1.5 text-xs`}
+            onClick={() => { onSyncProjectFromPlan(); showToast('Cálculos do projeto atualizados com os dados da planta!'); }}
+            title="Sincronizar câmeras, switches e distâncias com os cálculos do projeto"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Sincronizar
           </button>
-          <button className={btnSecondaryCls} onClick={() => handleExport('a4')}>
-            <FileDown className="w-4 h-4" />
+          <button className={`${btnSecondaryCls} px-2.5 py-1.5 text-xs`} onClick={() => handleExport('a4')}>
+            <FileDown className="w-3.5 h-3.5" />
             PDF A4
           </button>
-          <button className={btnPrimaryCls} onClick={() => handleExport('a3')}>
-            <FileDown className="w-4 h-4" />
+          <button className={`${btnPrimaryCls} px-2.5 py-1.5 text-xs`} onClick={() => handleExport('a3')}>
+            <FileDown className="w-3.5 h-3.5" />
             PDF A3
           </button>
         </div>
@@ -792,7 +798,7 @@ export function SmartPlanModule({
               {tool === 'measure' && (
                 <span>
                   {measureDistM !== null
-                    ? `Distância medida: ${measureDistM.toFixed(2)} m (clique para medir novamente).`
+                    ? `Distância medida: ${formatNumberBR(measureDistM, 2)} m (clique para medir novamente).`
                     : `Clique em 2 pontos para medir (${measurePts.length}/2).`}
                 </span>
               )}
@@ -930,18 +936,6 @@ export function SmartPlanModule({
                               stroke={isSel ? '#0284C7' : '#334155'}
                               strokeWidth={isSel ? 4 : 3}
                             />
-                            {fp.layers.labels && w.label ? (
-                              <text
-                                x={Math.max(18, x + 22)}
-                                y={Math.max(26, y + 26)}
-                                fontSize="12"
-                                fontWeight="600"
-                                fill="#475569"
-                                fontFamily="Public Sans, sans-serif"
-                              >
-                                {w.label}
-                              </text>
-                            ) : null}
                           </g>
                         );
                       }
@@ -1081,7 +1075,7 @@ export function SmartPlanModule({
                                 fill={crit ? '#DC2626' : warn ? '#92400E' : '#0B1B34'}
                                 fontFamily="IBM Plex Mono, monospace"
                               >
-                                {c.code} · {c.estimatedLengthM}m
+                                {c.code} · {formatNumberBR(c.estimatedLengthM, 1)} m
                               </text>
                             </g>
                           ) : null}
@@ -1165,6 +1159,63 @@ export function SmartPlanModule({
                   );
                 })}
 
+                {/* Elevated Room Labels Layer (always above walls/icons and offset clear of cameras like CAM-01) */}
+                {fp.layers.walls && fp.layers.labels
+                  ? fp.walls
+                      .filter((w) => w.kind === 'room' && w.label)
+                      .map((w) => {
+                        const x = Math.min(w.x1, w.x2);
+                        const y = Math.min(w.y1, w.y2);
+                        const rw = Math.abs(w.x2 - w.x1);
+                        const labelText = w.label || '';
+                        const approxW = Math.min(Math.max(96, labelText.length * 6.9 + 18), Math.max(96, rw - 24));
+                        let lx = x + 16;
+                        let ly = y + 24;
+                        // Avoid overlapping any equipment icon/label near the top-left corner of the room
+                        const blocking = fp.nodes.find(
+                          (n) =>
+                            n.x >= x - 16 &&
+                            n.x <= lx + Math.min(approxW, 180) &&
+                            n.y >= y - 16 &&
+                            n.y <= ly + 26
+                        );
+                        if (blocking) {
+                          if (blocking.x + 58 + approxW < x + rw) {
+                            lx = blocking.x + 58;
+                            ly = Math.max(y + 24, blocking.y + 4);
+                          } else {
+                            ly = blocking.y + 52;
+                          }
+                        }
+                        lx = Math.max(14, lx);
+                        ly = Math.max(22, ly);
+                        return (
+                          <g key={`room-lbl-${w.id}`} pointerEvents="none">
+                            <rect
+                              x={lx - 6}
+                              y={ly - 13}
+                              width={approxW}
+                              height={20}
+                              rx="4"
+                              fill="rgba(255,255,255,0.92)"
+                              stroke="#CBD5E1"
+                              strokeWidth="0.8"
+                            />
+                            <text
+                              x={lx + 2}
+                              y={ly + 1}
+                              fontSize="11.5"
+                              fontWeight="600"
+                              fill="#334155"
+                              fontFamily="Public Sans, sans-serif"
+                            >
+                              {labelText}
+                            </text>
+                          </g>
+                        );
+                      })
+                  : null}
+
                 {/* Free Text Notes */}
                 {fp.layers.labels
                   ? fp.texts.map((t) => (
@@ -1204,7 +1255,7 @@ export function SmartPlanModule({
                           fill="#059669"
                           fontFamily="IBM Plex Mono, monospace"
                         >
-                          {measureDistM?.toFixed(2)} m
+                          {measureDistM !== null ? formatNumberBR(measureDistM, 2) : ''} m
                         </text>
                       </>
                     ) : null}
@@ -1213,20 +1264,20 @@ export function SmartPlanModule({
 
                 {/* Automatic Technical Legend inside the drawing (also appears in PDF A4/A3) */}
                 <g transform={`translate(16, ${fp.height - 86})`}>
-                  <rect width="265" height="72" rx="4" fill="rgba(255,255,255,0.95)" stroke="#CBD5E1" strokeWidth="1" />
+                  <rect width="275" height="72" rx="4" fill="rgba(255,255,255,0.95)" stroke="#CBD5E1" strokeWidth="1" />
                   <text x="10" y="16" fontSize="9.5" fontWeight="700" fill="#0B1B34" fontFamily="Manrope, sans-serif">
                     LEGENDA TÉCNICA AUTOMÁTICA
                   </text>
                   <circle cx="16" cy="30" r="5" fill="#0B1B34" />
-                  <text x="26" y="33" fontSize="8.5" fill="#334155">Câmera IP ({camNodes.length})</text>
+                  <text x="26" y="33" fontSize="8.5" fill="#334155">Câmera IP ({formatIntBR(camNodes.length)})</text>
                   <rect x="115" y="25" width="12" height="9" rx="2" fill="#13294B" />
-                  <text x="132" y="33" fontSize="8.5" fill="#334155">Switch PoE ({swNodes.length})</text>
+                  <text x="132" y="33" fontSize="8.5" fill="#334155">Switch PoE ({formatIntBR(swNodes.length)})</text>
                   <rect x="11" y="43" width="10" height="10" rx="1" fill="#059669" />
                   <text x="26" y="51" fontSize="8.5" fill="#334155">NVR / Rack</text>
                   <line x1="115" y1="48" x2="132" y2="48" stroke="#0284C7" strokeWidth="2.2" />
-                  <text x="137" y="51" fontSize="8.5" fill="#334155">Cabos ({fp.cables.length} · {totalPlanCablesM.toFixed(0)} m)</text>
+                  <text x="137" y="51" fontSize="8.5" fill="#334155">Cabos ({formatIntBR(fp.cables.length)} · {formatNumberBR(totalPlanCablesM, 1)} m)</text>
                   <text x="10" y="65" fontSize="7.5" fill="#64748B" fontFamily="IBM Plex Mono, monospace">
-                    Escala: {fp.scaleMetersPerPx ? `${(1 / fp.scaleMetersPerPx).toFixed(1)} px = 1m` : 'Não calibrada'} · NDS SMART PLAN
+                    Escala: {fp.scaleMetersPerPx ? `${formatNumberBR(1 / fp.scaleMetersPerPx, 1)} px = 1 m` : 'Não calibrada'} · NDS SMART PLAN
                   </text>
                 </g>
               </svg>
@@ -1375,10 +1426,10 @@ export function SmartPlanModule({
                 </button>
               </div>
               <div className="font-mono text-lg font-bold text-[#0B1B34]">
-                {selectedCable.estimatedLengthM.toFixed(1)} m
+                {formatNumberBR(selectedCable.estimatedLengthM, 1)} m
               </div>
               <p className="text-[11px] text-slate-500">
-                Inclui subida/descida ({project.cabling.verticalDropM} m × 2) e terminações ({project.cabling.terminationAllowanceM} m × 2).
+                Inclui subida/descida ({formatNumberBR(project.cabling.verticalDropM, 1)} m × 2) e terminações ({formatNumberBR(project.cabling.terminationAllowanceM, 1)} m × 2).
               </p>
               <label className="block text-xs">
                 <span className="text-slate-600 font-medium">Tipo</span>
@@ -1531,13 +1582,13 @@ export function SmartPlanModule({
                 <div className="flex justify-between">
                   <span className="text-slate-500">Cabos traçados</span>
                   <span className="font-mono font-semibold text-[#0B1B34]">
-                    {fp.cables.length} ({totalPlanCablesM.toFixed(1)} m)
+                    {formatIntBR(fp.cables.length)} ({formatNumberBR(totalPlanCablesM, 1)} m)
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Escala</span>
                   <span className="font-mono font-semibold text-[#0B1B34]">
-                    {fp.scaleMetersPerPx ? `${(1 / fp.scaleMetersPerPx).toFixed(1)} px/m` : 'Padrão'}
+                    {fp.scaleMetersPerPx ? `${formatNumberBR(1 / fp.scaleMetersPerPx, 1)} px/m` : 'Padrão'}
                   </span>
                 </div>
               </div>

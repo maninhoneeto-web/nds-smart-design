@@ -1,5 +1,6 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Copy, Download, Plus, RefreshCw, Upload } from 'lucide-react';
+import { formatDateBR } from '../../lib/formatters';
 import type {
   ClientRecord,
   InstallationType,
@@ -45,6 +46,43 @@ export function ProjectInfoModule({
   onImportBackup: (file: File) => void;
 }) {
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const [dateInput, setDateInput] = useState(() => {
+    const br = formatDateBR(project.projectDate);
+    return br === '—' ? '' : br;
+  });
+
+  useEffect(() => {
+    const br = formatDateBR(project.projectDate);
+    setDateInput(br === '—' ? '' : br);
+  }, [project.projectDate]);
+
+  const handleDateChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, '').slice(0, 8);
+    let masked = digits;
+    if (digits.length > 4) masked = `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+    else if (digits.length > 2) masked = `${digits.slice(0, 2)}/${digits.slice(2)}`;
+    setDateInput(masked);
+
+    if (digits.length === 8) {
+      const dd = Number(digits.slice(0, 2));
+      const mm = Number(digits.slice(2, 4));
+      const yyyy = Number(digits.slice(4, 8));
+      const check = new Date(yyyy, mm - 1, dd);
+      if (
+        yyyy >= 1990 &&
+        yyyy <= 2100 &&
+        check.getFullYear() === yyyy &&
+        check.getMonth() === mm - 1 &&
+        check.getDate() === dd
+      ) {
+        onChange({
+          projectDate: `${String(yyyy).padStart(4, '0')}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`,
+        });
+      }
+    } else if (digits.length === 0) {
+      onChange({ projectDate: '' });
+    }
+  };
   const handleSelectClient = (clientId: string) => {
     const found = clients.find((c) => c.id === clientId);
     if (!found) {
@@ -198,12 +236,15 @@ export function ProjectInfoModule({
             </Field>
           </div>
 
-          <Field label="Data do Projeto">
+          <Field label="Data do Projeto (DD/MM/AAAA)">
             <input
-              type="date"
-              className={inputCls}
-              value={project.projectDate}
-              onChange={(e) => onChange({ projectDate: e.target.value })}
+              type="text"
+              inputMode="numeric"
+              maxLength={10}
+              className={`${inputCls} font-mono tabular-nums`}
+              value={dateInput}
+              onChange={(e) => handleDateChange(e.target.value)}
+              placeholder="DD/MM/AAAA"
             />
           </Field>
 

@@ -319,7 +319,7 @@ export function TopologyModule({
             {calc.network.fiberBackboneRecommended ? 'Enlace em Fibra Óptica (SFP+)' : `Cobre ${project.cabling.category}`}
           </div>
           <p className="text-xs text-slate-600 mt-1">
-            Baseado em tráfego agregado ({calc.network.totalAggregatedMbps.toFixed(0)} Mbps), racks ({project.cabling.racksCount}) e distâncias máximas ({calc.cabling.maxDistanceM.toFixed(0)} m).
+            Baseado em tráfego agregado ({formatNumberBR(calc.network.totalAggregatedMbps, 0)} Mbps), racks ({formatIntBR(project.cabling.racksCount)}) e distâncias máximas ({formatNumberBR(calc.cabling.maxDistanceM, 0)} m).
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-4">

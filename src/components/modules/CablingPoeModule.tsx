@@ -312,26 +312,32 @@ export function CablingPoeModule({
             ))}
           </dl>
 
-          <div className="pt-2">
-            <h4 className="text-xs font-semibold text-slate-700 mb-2">Referência IEEE 802.3 (PSE vs. PD entregue)</h4>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              {Object.values(POE_STANDARDS).map((st) => (
-                <div key={st.label} className="border border-slate-200 rounded px-3 py-2 flex items-center justify-between gap-2">
-                  <span className="text-slate-700 font-medium whitespace-nowrap">{st.label}</span>
-                  <span className="font-mono tabular-nums text-[11px] text-slate-500 whitespace-nowrap shrink-0">
-                    {formatNumberBR(st.pseW, 1)} W → {formatNumberBR(st.pdW, 2)} W
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
           <div className="rounded-md bg-slate-50 border border-slate-200 p-3 flex gap-2 text-xs text-slate-600">
             <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#0284C7]" />
             <span>
               Recomendação de switches nunca é baseada apenas no número de portas: validamos simultaneamente potência máxima por porta, orçamento PoE total e capacidade de uplink.
             </span>
           </div>
+        </div>
+      </div>
+
+      {/* IEEE 802.3 full-width responsive reference */}
+      <div className="bg-white border border-slate-200 rounded-lg p-5 mb-6">
+        <h4 className="font-display text-sm font-bold text-[#0B1B34] mb-3">
+          Referência IEEE 802.3 (PSE vs. PD entregue)
+        </h4>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          {Object.values(POE_STANDARDS).map((st) => (
+            <div
+              key={st.label}
+              className="min-w-0 border border-slate-200 bg-slate-50/50 rounded-md px-3 py-2.5 flex flex-col gap-1"
+            >
+              <span className="text-slate-800 font-semibold break-words leading-snug">{st.label}</span>
+              <span className="font-mono tabular-nums text-[11px] text-[#0369A1] font-medium break-words">
+                {formatNumberBR(st.pseW, 1)} W → {formatNumberBR(st.pdW, 2)} W
+              </span>
+            </div>
+          ))}
         </div>
       </div>
 

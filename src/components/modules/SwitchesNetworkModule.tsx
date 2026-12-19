@@ -21,6 +21,7 @@ export function SwitchesNetworkModule({
   network,
   calc,
   catalogSwitches,
+  defaultRackLocation,
   onChangeSwitches,
   onChangeNetwork,
 }: {
@@ -28,6 +29,7 @@ export function SwitchesNetworkModule({
   network: NetworkConfig;
   calc: ProjectCalculations;
   catalogSwitches: EquipmentCatalogItem[];
+  defaultRackLocation?: string;
   onChangeSwitches: (next: SwitchSpec[]) => void;
   onChangeNetwork: (patch: Partial<NetworkConfig>) => void;
 }) {
@@ -38,7 +40,7 @@ export function SwitchesNetworkModule({
       name: `SW-POE-${String(switches.length + 1).padStart(2, '0')}`,
       brand: template?.brand || 'Referência Genérica',
       model: template?.model || '24P Gigabit PoE+ 370W',
-      location: 'Rack Principal',
+      location: defaultRackLocation?.trim() || 'Rack Principal — Sala Técnica',
       quantity: 1,
       totalPorts: Number(s.totalPorts) || 24,
       gigabitPorts: Number(s.gigabitPorts) || 24,
@@ -138,7 +140,7 @@ export function SwitchesNetworkModule({
       {/* Network Global Parameters */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 mb-6">
         <h3 className="font-display text-sm font-bold text-[#0B1B34] mb-4">Parâmetros Globais de Tráfego e Backbone</h3>
-        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-12 gap-3.5 items-end">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-end">
           <div className="lg:col-span-2">
             <Field label="Overhead Rede (%)">
               <input
@@ -151,10 +153,10 @@ export function SwitchesNetworkModule({
               />
             </Field>
           </div>
-          <div className="col-span-2 lg:col-span-3">
+          <div className="sm:col-span-2 lg:col-span-4 min-w-[210px]">
             <Field label="Velocidade Uplink">
               <select
-                className={`${inputCls} font-mono tabular-nums`}
+                className={`${inputCls} font-mono tabular-nums min-w-[200px]`}
                 value={network.uplinkSpeedMbps}
                 onChange={(e) => onChangeNetwork({ uplinkSpeedMbps: Number(e.target.value) || 1000 })}
               >
@@ -186,8 +188,8 @@ export function SwitchesNetworkModule({
               />
             </Field>
           </div>
-          <div className="col-span-2 lg:col-span-3 flex items-center gap-5 pb-2.5 whitespace-nowrap">
-            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+          <div className="sm:col-span-2 lg:col-span-2 flex flex-wrap lg:flex-col items-start gap-2 lg:gap-1.5 pb-1 whitespace-nowrap">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 checked={network.vlanSegmented}
@@ -196,7 +198,7 @@ export function SwitchesNetworkModule({
               />
               VLAN CFTV
             </label>
-            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 checked={network.firewallPresent}

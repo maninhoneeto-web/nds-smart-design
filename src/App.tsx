@@ -140,16 +140,56 @@ function WorkspaceShell() {
       listEquipment(uid),
       listProposals(uid),
     ])
-      .then(([prjs, cls, eqs, props]) => {
+      .then(async ([prjs, cls, eqs, props]) => {
         if (!alive) return;
         let resolvedProjects = prjs;
         if (resolvedProjects.length === 0) {
           const sample = createSampleProject(uid || 'local');
           resolvedProjects = [sample];
         }
+        let resolvedClients = cls;
+        const primary = resolvedProjects[0];
+        if (primary && (primary.clientName.trim() || primary.companyName.trim())) {
+          const norm = (s: string) => s.trim().toLowerCase();
+          const cName = primary.clientName.trim();
+          const cComp = primary.companyName.trim();
+          const existing =
+            (primary.clientId ? resolvedClients.find((c) => c.id === primary.clientId) : undefined) ||
+            resolvedClients.find(
+              (c) => norm(c.name) === norm(cName || cComp) && norm(c.company) === norm(cComp)
+            );
+          if (!existing) {
+            const now = new Date().toISOString();
+            const autoClient: ClientRecord = {
+              id: makeId('cli'),
+              ownerId: uid || 'local',
+              name: cName || cComp,
+              company: cComp,
+              email: '',
+              phone: '',
+              address: primary.address.trim(),
+              notes: `Sincronizado automaticamente do projeto "${primary.projectTitle}".`,
+              createdAtIso: now,
+              updatedAtIso: now,
+            };
+            try {
+              const savedClient = await saveClient(uid, autoClient, true);
+              resolvedClients = [savedClient, ...resolvedClients];
+              resolvedProjects = resolvedProjects.map((p, i) =>
+                i === 0 ? { ...p, clientId: savedClient.id } : p
+              );
+            } catch (syncErr) {
+              console.warn('Falha ao registrar cliente automático:', syncErr);
+            }
+          } else if (primary.clientId !== existing.id) {
+            resolvedProjects = resolvedProjects.map((p, i) =>
+              i === 0 ? { ...p, clientId: existing.id } : p
+            );
+          }
+        }
         setProjects(resolvedProjects);
         setActiveProject(resolvedProjects[0]);
-        setClients(cls);
+        setClients(resolvedClients);
         setUserEquipment(eqs);
         setProposals(props);
         setDirty(false);
@@ -718,6 +758,7 @@ function WorkspaceShell() {
                   network={activeProject.network}
                   calc={calc}
                   catalogSwitches={catalogSwitches}
+                  defaultRackLocation={activeProject.cabling.switchLocations}
                   onChangeSwitches={(next) => updateActiveProject((p) => ({ ...p, switches: next }))}
                   onChangeNetwork={(patch) =>
                     updateActiveProject((p) => ({ ...p, network: { ...p.network, ...patch } }))

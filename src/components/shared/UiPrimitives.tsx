@@ -55,7 +55,7 @@ export function KpiCard({
       <div className={`font-mono tabular-nums text-2xl font-semibold mt-1 tracking-tight ${toneClass}`}>
         {value}
       </div>
-      {sublabel ? <div className="text-xs text-slate-500 mt-1 truncate">{sublabel}</div> : null}
+      {sublabel ? <div className="text-xs text-slate-500 mt-1 leading-snug break-words">{sublabel}</div> : null}
     </div>
   );
 }

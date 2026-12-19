@@ -190,13 +190,14 @@ export function CommercialModule({
                 {comm.items.map((it) => {
                   const sub = Math.max(0, it.quantity) * Math.max(0, it.unitPrice);
                   return (
-                    <tr key={it.id}>
-                      <td className="p-2 min-w-[280px]">
-                        <input
-                          className={`${inputCls} py-1.5 text-xs`}
+                    <tr key={it.id} className="align-top">
+                      <td className="p-2 min-w-[290px]">
+                        <textarea
+                          rows={2}
+                          className={`${inputCls} py-1.5 text-xs leading-snug resize-y min-h-[46px]`}
                           value={it.description}
                           onChange={(e) => updateItem(it.id, { description: e.target.value })}
-                          placeholder="Descrição do item"
+                          placeholder="Descrição completa do item"
                         />
                       </td>
                       <td className="p-2 min-w-[160px]">
