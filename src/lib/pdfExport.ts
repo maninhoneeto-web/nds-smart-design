@@ -1,6 +1,15 @@
 import { jsPDF } from 'jspdf';
 import type { ProjectCalculations } from '../engine/calculations';
 import type { PlanTier, ProjectRecord } from '../types/project';
+import {
+  formatBRL,
+  formatDateBR,
+  formatDiskAllocation,
+  formatIntBR,
+  formatNumberBR,
+} from './formatters';
+
+export { formatBRL };
 
 const NAVY: [number, number, number] = [11, 27, 52];
 const NAVY_MID: [number, number, number] = [19, 41, 75];
@@ -11,10 +20,6 @@ const BORDER: [number, number, number] = [226, 232, 240];
 const GREEN: [number, number, number] = [22, 163, 74];
 const AMBER: [number, number, number] = [217, 119, 6];
 const RED: [number, number, number] = [220, 38, 38];
-
-export function formatBRL(val: number): string {
-  return val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-}
 
 export async function svgElementToPngDataUrl(
   svgEl: SVGSVGElement | null,
@@ -166,7 +171,7 @@ export async function exportTechnicalReportPdf(
     ['Endereço da Instalação', project.address || '—'],
     ['Tipo de Instalação', project.installationType],
     ['Responsável Técnico', project.technicalLead || '—'],
-    ['Data do Projeto', project.projectDate || new Date().toISOString().slice(0, 10)],
+    ['Data do Projeto', formatDateBR(project.projectDate || new Date().toISOString().slice(0, 10))],
   ];
   let cy = 148;
   coverRows.forEach(([k, v]) => {
@@ -183,10 +188,10 @@ export async function exportTechnicalReportPdf(
 
   // Summary strip
   const kpis: [string, string][] = [
-    ['Câmeras', `${calc.cameras.totalCameras} un`],
-    ['Orç. PoE Req.', `${calc.poe.requiredBudgetWithMarginsW.toFixed(0)} W`],
-    ['Tráfego Total', `${calc.network.totalEstimatedTrafficMbps.toFixed(0)} Mbps`],
-    ['Retenção', `${calc.storage.requiredNetStorageTB.toFixed(1)} TB`],
+    ['Câmeras', `${formatIntBR(calc.cameras.totalCameras)} un`],
+    ['Orç. PoE Req.', `${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 0)} W`],
+    ['Tráfego Total', `${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)} Mbps`],
+    ['Retenção', `${formatNumberBR(calc.storage.requiredNetStorageTB, 1)} TB`],
   ];
   kpis.forEach(([label, val], idx) => {
     const bx = 24 + idx * 41.5;
@@ -241,8 +246,8 @@ export async function exportTechnicalReportPdf(
     doc.text(String(g.quantity), 94, y);
     doc.text(`${g.resolution === 'Personalizada' ? g.customResolution || 'Pers.' : g.resolution} / ${g.fps}`, 106, y);
     doc.text(g.codec, 129, y);
-    doc.text(`${g.bitrateMbps} Mbps`, 146, y);
-    doc.text(`${g.powerWatts} W`, 164, y);
+    doc.text(`${formatNumberBR(g.bitrateMbps, 1)} Mbps`, 146, y);
+    doc.text(`${formatNumberBR(g.powerWatts, 1)} W`, 164, y);
     doc.text(g.powerMethod, 182, y);
     doc.setDrawColor(...BORDER);
     doc.line(14, y + 2, pw - 14, y + 2);
@@ -254,50 +259,54 @@ export async function exportTechnicalReportPdf(
   y = drawKeyValueRow(doc, y, [
     ['Categoria / Blindagem', `${project.cabling.category} · ${project.cabling.shielding}`],
     ['Ambiente', project.cabling.environment],
-    ['Total de Pontos', `${calc.cabling.totalPoints} pts`],
-    ['Distância Máxima', `${calc.cabling.maxDistanceM.toFixed(1)} m`],
+    ['Total de Pontos', `${formatIntBR(calc.cabling.totalPoints)} pts`],
+    ['Distância Máxima', `${formatNumberBR(calc.cabling.maxDistanceM, 1)} m`],
   ]);
   y = drawKeyValueRow(doc, y, [
-    ['Metragem Permanente', `${calc.cabling.totalPermanentCableM.toFixed(1)} m`],
-    ['Total c/ Sobras e Term.', `${calc.cabling.totalWithSlackM.toFixed(1)} m`],
-    ['Caixas 305 m', `${calc.cabling.boxes305m} cx`],
-    ['Patch Panels / Cords', `${calc.cabling.patchPanels24p} pp / ${calc.cabling.patchCords} pc`],
+    ['Metragem Permanente', `${formatNumberBR(calc.cabling.totalPermanentCableM, 1)} m`],
+    ['Total c/ Sobras e Term.', `${formatIntBR(calc.cabling.totalWithSlackRoundedM)} m`],
+    ['Caixas 305 m', `${formatIntBR(calc.cabling.boxes305m)} cx`],
+    ['Patch Panels / Cords', `${formatIntBR(calc.cabling.patchPanels24p)} pp / ${formatIntBR(calc.cabling.patchCords)} pc`],
   ]);
   y += 4;
 
   y = sectionTitle(doc, y, '04', 'Dimensionamento PoE (IEEE 802.3af / at / bt)');
   y = drawKeyValueRow(doc, y, [
-    ['Carga Nominal PD', `${calc.poe.totalPdNominalW.toFixed(1)} W`],
-    ['Perda no Cabeamento', `${calc.poe.totalCableLossW.toFixed(1)} W (${project.network.cableLossPercent}%)`],
-    ['Orçamento Requerido', `${calc.poe.requiredBudgetWithMarginsW.toFixed(1)} W`],
-    ['Orçamento Instalado', `${calc.poe.installedPoEBudgetW.toFixed(1)} W`],
+    ['Carga Nominal PD', `${formatNumberBR(calc.poe.totalPdNominalW, 1)} W`],
+    ['Perda no Cabeamento', `${formatNumberBR(calc.poe.totalCableLossW, 1)} W (${formatNumberBR(project.network.cableLossPercent, 0)}%)`],
+    ['Orç. Req. (c/ margens)', `${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 1)} W`],
+    ['Orçamento Instalado', `${formatNumberBR(calc.poe.installedPoEBudgetW, 1)} W`],
   ]);
   y = drawKeyValueRow(doc, y, [
     ['Padrão Máx. Exigido', calc.cameras.highestPoEStandard],
-    ['Maior Carga / Porta', `${calc.cameras.highestSingleCameraPdW.toFixed(1)} W`],
-    ['Uso do Orçamento PoE', `${calc.poe.poeUtilizationPct.toFixed(1)}%`],
-    ['Ref. Switches 24P/370W', `${calc.poe.recommendedSwitchCount24x370W} un`],
+    ['Maior Carga / Porta', `${formatNumberBR(calc.cameras.highestSingleCameraPdW, 1)} W`],
+    ['Uso do Orçamento PoE', `${formatNumberBR(calc.poe.poeUtilizationPct, 1)}%`],
+    [
+      'Switches (Inst. / Ref.)',
+      `${formatIntBR(calc.switches.totalSwitchUnits)} inst. / ${formatIntBR(calc.poe.recommendedSwitchCount24x370W)} ref.`,
+    ],
   ]);
   y += 4;
 
+  const nvrCount = Math.max(1, Math.round(project.storage.nvrCount || 1));
   y = sectionTitle(doc, y, '05', 'Switches, Rede e Armazenamento NVR');
   y = drawKeyValueRow(doc, y, [
-    ['Tráfego Vídeo Bruto', `${calc.network.rawVideoTrafficMbps.toFixed(1)} Mbps`],
-    ['Tráfego c/ Margens', `${calc.network.totalEstimatedTrafficMbps.toFixed(1)} Mbps`],
-    ['Uso do Uplink Principal', `${calc.network.uplinkUtilizationPct.toFixed(1)}%`],
+    ['Tráfego Vídeo Bruto', `${formatNumberBR(calc.network.rawVideoTrafficMbps, 1)} Mbps`],
+    ['Tráfego c/ Margens', `${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 1)} Mbps`],
+    ['Uso Uplink Principal', `${formatNumberBR(calc.network.uplinkUtilizationPct, 1)}% (${formatIntBR(calc.network.uplinkCapacityMbps)} Mbps)`],
     ['Backbone Fibra', calc.network.fiberBackboneRecommended ? 'Recomendado' : 'Opcional'],
   ]);
   y = drawKeyValueRow(doc, y, [
-    ['Consumo Diário', `${calc.storage.dailyStorageTB.toFixed(3)} TB/dia`],
-    ['Consumo Mensal', `${calc.storage.monthlyStorageTB.toFixed(2)} TB/mês`],
-    ['Líquido Retenção', `${calc.storage.requiredNetStorageTB.toFixed(2)} TB`],
-    ['RAID / Discos', `${project.storage.raidLevel} · ${calc.storage.recommendedDiskCount}× ${project.storage.diskCapacityTB} TB`],
+    ['Consumo Diário', `${formatNumberBR(calc.storage.dailyStorageTB, 3)} TB/dia`],
+    ['Consumo Mensal', `${formatNumberBR(calc.storage.monthlyStorageTB, 2)} TB/mês`],
+    ['Líquido Retenção', `${formatNumberBR(calc.storage.requiredNetStorageTB, 2)} TB`],
+    ['RAID / Discos', `${project.storage.raidLevel} · ${formatDiskAllocation(calc.storage.recommendedDiskCount, project.storage.diskCapacityTB, nvrCount)}`],
   ]);
   y = drawKeyValueRow(doc, y, [
-    ['Capacidade Útil RAID', `${calc.storage.usableCapacityTB.toFixed(2)} TB`],
-    ['Retenção Estimada', `~${calc.storage.retentionEstimateWithRecommendedDisksDays.toFixed(0)} dias`],
-    ['Canais NVR', `${calc.cameras.totalCameras}/${calc.storage.nvrTotalChannels}`],
-    ['Throughput NVR', `${calc.network.totalEstimatedTrafficMbps.toFixed(0)}/${calc.storage.nvrTotalIncomingMbps} Mbps`],
+    ['Capacidade Útil RAID', `${formatNumberBR(calc.storage.usableCapacityTB, 2)} TB`],
+    ['Retenção (Alvo / Est.)', `${formatIntBR(project.storage.retentionDays)}d / ~${formatNumberBR(calc.storage.retentionEstimateWithRecommendedDisksDays, 0)}d`],
+    ['Canais NVR', `${formatIntBR(calc.cameras.totalCameras)}/${formatIntBR(calc.storage.nvrTotalChannels)}`],
+    ['Throughput NVR', `${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)}/${formatIntBR(calc.storage.nvrTotalIncomingMbps)} Mbps`],
   ]);
 
   // PAGE 3: TOPOLOGY & DIAGNOSTICS
@@ -331,13 +340,25 @@ export async function exportTechnicalReportPdf(
       d.severity === 'critical' ? RED : d.severity === 'warning' ? AMBER : d.severity === 'ok' ? GREEN : TECH;
     const tag =
       d.severity === 'critical' ? 'CRÍTICO' : d.severity === 'warning' ? 'ATENÇÃO' : d.severity === 'ok' ? 'OK' : 'INFO';
+    const tagLabel = `[${tag}] ${d.category}`;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.2);
     doc.setTextColor(...color);
-    doc.text(`[${tag}] ${d.category}`, 14, y);
+    doc.text(tagLabel, 14, y);
+    const tagW = doc.getTextWidth(tagLabel);
+    const titleX = 14 + tagW + 3;
+    const availTitleW = pw - 14 - titleX;
     doc.setTextColor(...NAVY);
-    doc.text(d.title, 44, y);
-    y += 4.3;
+    if (availTitleW >= 60) {
+      const titleLines = doc.splitTextToSize(d.title, availTitleW);
+      doc.text(titleLines, titleX, y);
+      y += Math.max(1, titleLines.length) * 4.2 + 0.6;
+    } else {
+      y += 4.2;
+      const titleLines = doc.splitTextToSize(d.title, pw - 28);
+      doc.text(titleLines, 14, y);
+      y += Math.max(1, titleLines.length) * 4.2 + 0.6;
+    }
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.6);
     doc.setTextColor(...SLATE_TEXT);
@@ -397,7 +418,7 @@ export async function exportTechnicalReportPdf(
       ? `Foram identificados ${criticalCount} ponto(s) crítico(s) e ${warningCount} ponto(s) de atenção que devem ser corrigidos antes da implantação. Recomenda-se revisar os switches, enlaces excedentes e/ou capacidade de NVR conforme as diretrizes da seção 07.`
       : warningCount > 0
       ? `O dimensionamento encontra-se funcional com ${warningCount} recomendação(ões) de atenção preventiva. Recomenda-se validar as condições físicas em campo, aterramento e datasheets dos fabricantes antes da aquisição.`
-      : `A arquitetura proposta encontra-se tecnicamente equilibrada para atender ${calc.cameras.totalCameras} câmeras IP, tráfego estimado de ${calc.network.totalEstimatedTrafficMbps.toFixed(1)} Mbps, carga PoE com margens de ${calc.poe.requiredBudgetWithMarginsW.toFixed(1)} W e retenção de ${project.storage.retentionDays} dias em ${project.storage.raidLevel}.`;
+      : `A arquitetura proposta encontra-se tecnicamente equilibrada para atender ${formatIntBR(calc.cameras.totalCameras)} câmeras IP, tráfego estimado de ${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 1)} Mbps, carga PoE com margens de ${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 1)} W e retenção alvo de ${formatIntBR(project.storage.retentionDays)} dias (estimativa ~${formatNumberBR(calc.storage.retentionEstimateWithRecommendedDisksDays, 0)} dias) em ${project.storage.raidLevel}.`;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(...SLATE_TEXT);
@@ -409,7 +430,7 @@ export async function exportTechnicalReportPdf(
   doc.setFontSize(8);
   doc.setTextColor(...MUTED);
   doc.text(`Responsável Técnico: ${project.technicalLead || '_____________________'}`, 14, y + 17);
-  doc.text(`Data: ${project.projectDate}`, pw - 14, y + 17, { align: 'right' });
+  doc.text(`Data: ${formatDateBR(project.projectDate)}`, pw - 14, y + 17, { align: 'right' });
 
   doc.save(`NDS-Relatorio-Tecnico-${project.projectTitle.replace(/\s+/g, '-')}.pdf`);
 }
@@ -458,8 +479,8 @@ export function exportCommercialProposalPdf(
   y = drawKeyValueRow(doc, y, [
     ['Cliente', project.clientName || '—'],
     ['Empresa', project.companyName || '—'],
-    ['Data', project.projectDate || new Date().toISOString().slice(0, 10)],
-    ['Validade', `${project.commercial.validityDays} dias`],
+    ['Data', formatDateBR(project.projectDate || new Date().toISOString().slice(0, 10))],
+    ['Validade', `${formatIntBR(project.commercial.validityDays)} dias`],
   ]);
 
   doc.setFont('helvetica', 'normal');
@@ -504,8 +525,8 @@ export function exportCommercialProposalPdf(
     ['Custos de Instalação', formatBRL(project.commercial.installationCost)],
     ['Mão de Obra Técnica', formatBRL(project.commercial.laborCost)],
     ['Custo Base Total', formatBRL(calc.commercial.baseCost)],
-    [`Margem Comercial (${project.commercial.marginPercent}%)`, formatBRL(calc.commercial.marginValue)],
-    [`Desconto (${project.commercial.discountPercent}%)`, `- ${formatBRL(calc.commercial.discountValue)}`],
+    [`Margem Comercial (${formatNumberBR(project.commercial.marginPercent, 1)}%)`, formatBRL(calc.commercial.marginValue)],
+    [`Desconto (${formatNumberBR(project.commercial.discountPercent, 1)}%)`, `- ${formatBRL(calc.commercial.discountValue)}`],
   ];
   summary.forEach(([k, v]) => {
     doc.setFont('helvetica', 'normal');
@@ -587,7 +608,7 @@ export async function exportFloorPlanPdf(
   doc.setFontSize(8.5);
   doc.setTextColor(56, 189, 248);
   doc.text(
-    `Câmeras: ${camCount}  ·  Switches: ${swCount}  ·  Cabeamento: ${cableTotal.toFixed(1)} m  ·  Data: ${project.projectDate}`,
+    `Câmeras: ${formatIntBR(camCount)}  ·  Switches: ${formatIntBR(swCount)}  ·  Cabeamento: ${formatNumberBR(cableTotal, 1)} m  ·  Data: ${formatDateBR(project.projectDate)}`,
     pw - margin - 6,
     ty + 9,
     { align: 'right' }
@@ -595,7 +616,7 @@ export async function exportFloorPlanPdf(
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(203, 213, 225);
   doc.text(
-    `Escala: ${project.floorPlan.scaleMetersPerPx ? `${(1 / project.floorPlan.scaleMetersPerPx).toFixed(1)} px = 1 m` : 'Não calibrada'}  ·  NDS CFTV Digital`,
+    `Escala: ${project.floorPlan.scaleMetersPerPx ? `${formatNumberBR(1 / project.floorPlan.scaleMetersPerPx, 1)} px = 1 m` : 'Não calibrada'}  ·  NDS CFTV Digital`,
     pw - margin - 6,
     ty + 16,
     { align: 'right' }

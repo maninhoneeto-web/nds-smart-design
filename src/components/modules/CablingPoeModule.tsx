@@ -5,6 +5,7 @@ import {
   POE_STANDARDS,
   type ProjectCalculations,
 } from '../../engine/calculations';
+import { formatIntBR, formatNumberBR } from '../../lib/formatters';
 import type {
   CableCategory,
   CableEnvironment,
@@ -48,19 +49,19 @@ export function CablingPoeModule({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <KpiCard
           label="Total de Pontos"
-          value={String(calc.cabling.totalPoints)}
-          sublabel={`${calc.cameras.totalCameras} câmeras + ${cabling.extraNetworkPoints} extras`}
+          value={formatIntBR(calc.cabling.totalPoints)}
+          sublabel={`${formatIntBR(calc.cameras.totalCameras)} câmeras + ${formatIntBR(cabling.extraNetworkPoints)} extras`}
         />
         <KpiCard
           label="Metragem Total c/ Sobras"
-          value={`${Math.ceil(calc.cabling.totalWithSlackM)} m`}
-          sublabel={`${calc.cabling.boxes305m} caixa(s) de 305 m`}
+          value={`${formatIntBR(calc.cabling.totalWithSlackRoundedM)} m`}
+          sublabel={`${formatIntBR(calc.cabling.boxes305m)} caixa(s) de 305 m`}
           tone="tech"
         />
         <KpiCard
           label="Pontos > 90 m / > 100 m"
-          value={`${calc.cabling.exceededPermanentCount} / ${calc.cabling.exceededChannelCount}`}
-          sublabel={`Máx: ${calc.cabling.maxDistanceM.toFixed(1)} m`}
+          value={`${formatIntBR(calc.cabling.exceededPermanentCount)} / ${formatIntBR(calc.cabling.exceededChannelCount)}`}
+          sublabel={`Máx: ${formatNumberBR(calc.cabling.maxDistanceM, 1)} m`}
           tone={
             calc.cabling.exceededChannelCount > 0
               ? 'critical'
@@ -71,8 +72,8 @@ export function CablingPoeModule({
         />
         <KpiCard
           label="Orçamento PoE Requerido"
-          value={`${calc.poe.requiredBudgetWithMarginsW.toFixed(1)} W`}
-          sublabel={`Instalado: ${calc.poe.installedPoEBudgetW} W`}
+          value={`${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 1)} W`}
+          sublabel={`Instalado: ${formatIntBR(calc.poe.installedPoEBudgetW)} W (${formatNumberBR(calc.poe.poeUtilizationPct, 0)}%)`}
           tone={calc.poe.poeBalanceW < 0 ? 'critical' : calc.poe.poeUtilizationPct > 85 ? 'warning' : 'ok'}
         />
       </div>
@@ -183,15 +184,17 @@ export function CablingPoeModule({
                 onChange={(e) => onChangeCabling({ verticalDropM: Math.max(0, Number(e.target.value) || 0) })}
               />
             </Field>
-            <Field label="Localização dos Switches">
-              <input
-                type="text"
-                className={inputCls}
-                value={cabling.switchLocations}
-                onChange={(e) => onChangeCabling({ switchLocations: e.target.value })}
-                placeholder="Ex.: Rack Térreo / Sala TI"
-              />
-            </Field>
+            <div className="col-span-2">
+              <Field label="Localização dos Switches">
+                <input
+                  type="text"
+                  className={inputCls}
+                  value={cabling.switchLocations}
+                  onChange={(e) => onChangeCabling({ switchLocations: e.target.value })}
+                  placeholder="Ex.: Rack Térreo / Sala TI / Galpão"
+                />
+              </Field>
+            </div>
           </div>
 
           <Field
@@ -290,17 +293,17 @@ export function CablingPoeModule({
 
           <dl className="divide-y divide-slate-100 text-sm">
             {[
-              ['Potência Nominal PD (câmeras)', `${calc.poe.totalPdNominalW.toFixed(1)} W`],
-              ['Perda estimada no cabeamento', `+ ${calc.poe.totalCableLossW.toFixed(1)} W`],
-              ['Potência exigida na porta (PSE)', `${calc.poe.totalPseBeforeMarginW.toFixed(1)} W`],
-              ['Orçamento PoE total c/ margens', `${calc.poe.requiredBudgetWithMarginsW.toFixed(1)} W`],
-              ['Orçamento PoE instalado (switches)', `${calc.poe.installedPoEBudgetW.toFixed(1)} W`],
+              ['Potência Nominal PD (câmeras)', `${formatNumberBR(calc.poe.totalPdNominalW, 1)} W`],
+              ['Perda estimada no cabeamento', `+ ${formatNumberBR(calc.poe.totalCableLossW, 1)} W`],
+              ['Potência exigida na porta (PSE)', `${formatNumberBR(calc.poe.totalPseBeforeMarginW, 1)} W`],
+              ['Orçamento PoE total c/ margens', `${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 1)} W`],
+              ['Orçamento PoE instalado (switches)', `${formatNumberBR(calc.poe.installedPoEBudgetW, 1)} W`],
               [
                 'Saldo de potência',
-                `${calc.poe.poeBalanceW >= 0 ? '+' : ''}${calc.poe.poeBalanceW.toFixed(1)} W`,
+                `${calc.poe.poeBalanceW >= 0 ? '+' : ''}${formatNumberBR(calc.poe.poeBalanceW, 1)} W`,
               ],
-              ['Switches 24P / 370W (por portas)', `${calc.poe.recommendedMinSwitchesByPorts24} un`],
-              ['Switches 24P / 370W (por PoE)', `${calc.poe.recommendedMinSwitchesByPoE370W} un`],
+              ['Switches 24P / 370W (por portas)', `${formatIntBR(calc.poe.recommendedMinSwitchesByPorts24)} un`],
+              ['Switches 24P / 370W (por PoE)', `${formatIntBR(calc.poe.recommendedMinSwitchesByPoE370W)} un`],
             ].map(([k, v]) => (
               <div key={k} className="py-2 flex items-center justify-between gap-2">
                 <dt className="text-slate-600 text-xs">{k}</dt>
@@ -311,12 +314,12 @@ export function CablingPoeModule({
 
           <div className="pt-2">
             <h4 className="text-xs font-semibold text-slate-700 mb-2">Referência IEEE 802.3 (PSE vs. PD entregue)</h4>
-            <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
               {Object.values(POE_STANDARDS).map((st) => (
-                <div key={st.label} className="border border-slate-200 rounded px-2.5 py-2 flex items-center justify-between gap-1">
-                  <span className="text-slate-700 font-medium truncate">{st.label}</span>
-                  <span className="font-mono tabular-nums text-[11px] text-slate-500 shrink-0">
-                    {st.pseW}W → {st.pdW}W
+                <div key={st.label} className="border border-slate-200 rounded px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="text-slate-700 font-medium whitespace-nowrap">{st.label}</span>
+                  <span className="font-mono tabular-nums text-[11px] text-slate-500 whitespace-nowrap shrink-0">
+                    {formatNumberBR(st.pseW, 1)} W → {formatNumberBR(st.pdW, 2)} W
                   </span>
                 </div>
               ))}
@@ -337,12 +340,12 @@ export function CablingPoeModule({
         <h3 className="font-display text-sm font-bold text-[#0B1B34] mb-3">Quantitativo Automático de Cabeamento</h3>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-sm">
           {[
-            ['Enlace Permanente', `${calc.cabling.totalPermanentCableM.toFixed(1)} m`],
-            ['Total c/ Sobras', `${calc.cabling.totalWithSlackM.toFixed(1)} m`],
-            ['Caixas 305 m', `${calc.cabling.boxes305m} un`],
-            ['Conectores RJ45 (+5%)', `${calc.cabling.rj45Connectors} un`],
-            ['Patch Panels 24P', `${calc.cabling.patchPanels24p} un`],
-            ['Patch Cords (2/pt)', `${calc.cabling.patchCords} un`],
+            ['Enlace Permanente', `${formatNumberBR(calc.cabling.totalPermanentCableM, 1)} m`],
+            ['Total c/ Sobras', `${formatIntBR(calc.cabling.totalWithSlackRoundedM)} m`],
+            ['Caixas 305 m', `${formatIntBR(calc.cabling.boxes305m)} un`],
+            ['Conectores RJ45 (+5%)', `${formatIntBR(calc.cabling.rj45Connectors)} un`],
+            ['Patch Panels 24P', `${formatIntBR(calc.cabling.patchPanels24p)} un`],
+            ['Patch Cords (2/pt)', `${formatIntBR(calc.cabling.patchCords)} un`],
           ].map(([k, v]) => (
             <div key={k} className="border-t border-slate-100 pt-2">
               <div className="text-[11px] text-slate-500">{k}</div>

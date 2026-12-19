@@ -8,6 +8,11 @@ import {
   YAxis,
 } from 'recharts';
 import type { ProjectCalculations } from '../../engine/calculations';
+import {
+  formatDiskAllocation,
+  formatIntBR,
+  formatNumberBR,
+} from '../../lib/formatters';
 import type {
   EquipmentCatalogItem,
   RaidLevel,
@@ -77,25 +82,25 @@ export function StorageModule({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <KpiCard
           label="Consumo Diário"
-          value={`${calc.storage.dailyStorageTB.toFixed(3)} TB`}
-          sublabel={`${calc.storage.dailyStorageGB.toFixed(1)} GB/dia · ${calc.storage.monthlyStorageTB.toFixed(2)} TB/mês`}
+          value={`${formatNumberBR(calc.storage.dailyStorageTB, 3)} TB`}
+          sublabel={`${formatNumberBR(calc.storage.dailyStorageGB, 1)} GB/dia · ${formatNumberBR(calc.storage.monthlyStorageTB, 2)} TB/mês`}
         />
         <KpiCard
           label="Necessário p/ Retenção"
-          value={`${calc.storage.requiredNetStorageTB.toFixed(2)} TB`}
-          sublabel={`${storage.retentionDays} dias · ${storage.recordingMode}`}
+          value={`${formatNumberBR(calc.storage.requiredNetStorageTB, 2)} TB`}
+          sublabel={`${formatIntBR(storage.retentionDays)} dias · ${storage.recordingMode}`}
           tone="tech"
         />
         <KpiCard
           label={`Discos Recomendados (${storage.raidLevel})`}
-          value={`${calc.storage.recommendedDiskCount}× ${storage.diskCapacityTB} TB`}
-          sublabel={`Útil: ${calc.storage.usableCapacityTB.toFixed(2)} TB (~${calc.storage.retentionEstimateWithRecommendedDisksDays.toFixed(0)} dias)`}
+          value={formatDiskAllocation(calc.storage.recommendedDiskCount, storage.diskCapacityTB, Math.max(1, Math.round(storage.nvrCount || 1)))}
+          sublabel={`Útil: ${formatNumberBR(calc.storage.usableCapacityTB, 2)} TB (est. ~${formatNumberBR(calc.storage.retentionEstimateWithRecommendedDisksDays, 0)} dias)`}
           tone={calc.storage.nvrBaysOk ? 'ok' : 'critical'}
         />
         <KpiCard
           label="Throughput NVR"
-          value={`${calc.storage.nvrBandwidthUtilizationPct.toFixed(0)}%`}
-          sublabel={`${calc.network.totalEstimatedTrafficMbps.toFixed(0)} / ${calc.storage.nvrTotalIncomingMbps} Mbps`}
+          value={`${formatNumberBR(calc.storage.nvrBandwidthUtilizationPct, 0)}%`}
+          sublabel={`${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)} / ${formatIntBR(calc.storage.nvrTotalIncomingMbps)} Mbps`}
           tone={calc.storage.nvrBandwidthOk && calc.storage.nvrChannelsOk ? 'ok' : 'critical'}
         />
       </div>
@@ -239,7 +244,7 @@ export function StorageModule({
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                 <XAxis dataKey="dia" tick={{ fontSize: 11, fill: '#475569' }} />
                 <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
-                <Tooltip formatter={(value) => [`${value} TB`, 'Acumulado']} />
+                <Tooltip formatter={(value) => [`${formatNumberBR(Number(value), 2)} TB`, 'Acumulado']} />
                 <Area type="monotone" dataKey="tb" stroke="#0284C7" fill="#0284C7" fillOpacity={0.14} strokeWidth={2} />
               </AreaChart>
             </ResponsiveContainer>
@@ -250,21 +255,23 @@ export function StorageModule({
               <span className="text-xs text-slate-600">Compatibilidade de canais</span>
               <StatusIndicator
                 severity={calc.storage.nvrChannelsOk ? 'ok' : 'critical'}
-                label={`${calc.cameras.totalCameras}/${calc.storage.nvrTotalChannels} ch`}
+                label={`${formatIntBR(calc.cameras.totalCameras)}/${formatIntBR(calc.storage.nvrTotalChannels)} ch`}
               />
             </div>
             <div className="flex items-center justify-between">
               <span className="text-xs text-slate-600">Banda de recebimento do NVR</span>
               <StatusIndicator
                 severity={calc.storage.nvrBandwidthOk ? 'ok' : 'critical'}
-                label={`${calc.network.totalEstimatedTrafficMbps.toFixed(0)}/${calc.storage.nvrTotalIncomingMbps} Mbps`}
+                label={`${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)}/${formatIntBR(calc.storage.nvrTotalIncomingMbps)} Mbps`}
               />
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-xs text-slate-600">Baias disponíveis vs. discos necessários</span>
+              <span className="text-xs text-slate-600">
+                Baias disponíveis vs. discos{storage.nvrCount > 1 ? ' (total)' : ''}
+              </span>
               <StatusIndicator
                 severity={calc.storage.nvrBaysOk ? 'ok' : 'critical'}
-                label={`${calc.storage.recommendedDiskCount}/${calc.storage.installedDiskBays} baias`}
+                label={`${formatIntBR(calc.storage.recommendedDiskCount)}/${formatIntBR(calc.storage.installedDiskBays)} baias`}
               />
             </div>
           </div>

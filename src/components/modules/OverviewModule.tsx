@@ -3,7 +3,6 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
-  Legend,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -11,6 +10,12 @@ import {
 } from 'recharts';
 import { ArrowRight, FileDown, Map } from 'lucide-react';
 import type { ProjectCalculations } from '../../engine/calculations';
+import {
+  formatDateBR,
+  formatDiskAllocation,
+  formatIntBR,
+  formatNumberBR,
+} from '../../lib/formatters';
 import type { ProjectRecord } from '../../types/project';
 import {
   btnPrimaryCls,
@@ -61,7 +66,7 @@ export function OverviewModule({
     <div>
       <SectionHeader
         title={project.projectTitle || 'Projeto CFTV IP'}
-        subtitle={`${project.clientName || 'Cliente não definido'} · ${project.companyName || 'Empresa não informada'} · ${project.installationType} · ${project.projectDate}`}
+        subtitle={`${project.clientName || 'Cliente não definido'} · ${project.companyName || 'Empresa não informada'} · ${project.installationType} · ${formatDateBR(project.projectDate)}`}
         action={
           <>
             <button className={btnSecondaryCls} onClick={() => onNavigate('smartplan')}>
@@ -79,26 +84,26 @@ export function OverviewModule({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <KpiCard
           label="Total de Câmeras IP"
-          value={String(calc.cameras.totalCameras)}
-          sublabel={`${calc.cameras.poeCameras} PoE · ${calc.cameras.individualPowerCameras} fonte ind. · ${planNodes} na planta`}
+          value={formatIntBR(calc.cameras.totalCameras)}
+          sublabel={`${formatIntBR(calc.cameras.poeCameras)} PoE · ${formatIntBR(calc.cameras.individualPowerCameras)} fonte ind. · ${formatIntBR(planNodes)} na planta`}
           tone="neutral"
         />
         <KpiCard
           label="Orçamento PoE Requerido"
-          value={`${calc.poe.requiredBudgetWithMarginsW.toFixed(0)} W`}
-          sublabel={`Instalado: ${calc.poe.installedPoEBudgetW} W (${calc.poe.poeUtilizationPct.toFixed(0)}%)`}
+          value={`${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 0)} W`}
+          sublabel={`Instalado: ${formatIntBR(calc.poe.installedPoEBudgetW)} W (${formatNumberBR(calc.poe.poeUtilizationPct, 0)}% c/ margens)`}
           tone={calc.poe.poeBalanceW < 0 ? 'critical' : calc.poe.poeUtilizationPct > 85 ? 'warning' : 'ok'}
         />
         <KpiCard
           label="Tráfego de Vídeo Estimado"
-          value={`${calc.network.totalEstimatedTrafficMbps.toFixed(0)} Mbps`}
-          sublabel={`Uplink ${calc.network.uplinkCapacityMbps} Mbps (${calc.network.uplinkUtilizationPct.toFixed(0)}%)`}
+          value={`${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)} Mbps`}
+          sublabel={`Uplink ${formatIntBR(calc.network.uplinkCapacityMbps)} Mbps (${formatNumberBR(calc.network.uplinkUtilizationPct, 0)}%)`}
           tone={calc.network.uplinkUtilizationPct > 90 ? 'critical' : calc.network.uplinkUtilizationPct > 70 ? 'warning' : 'tech'}
         />
         <KpiCard
           label="Retenção Líquida (NVR)"
-          value={`${calc.storage.requiredNetStorageTB.toFixed(1)} TB`}
-          sublabel={`${calc.storage.recommendedDiskCount}× ${project.storage.diskCapacityTB} TB · ${project.storage.raidLevel}`}
+          value={`${formatNumberBR(calc.storage.requiredNetStorageTB, 1)} TB`}
+          sublabel={`${formatDiskAllocation(calc.storage.recommendedDiskCount, project.storage.diskCapacityTB, Math.max(1, Math.round(project.storage.nvrCount || 1)))} · ${project.storage.raidLevel}`}
           tone={!calc.storage.nvrBaysOk || !calc.storage.nvrChannelsOk || !calc.storage.nvrBandwidthOk ? 'critical' : 'ok'}
         />
       </div>
@@ -123,7 +128,7 @@ export function OverviewModule({
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                 <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#475569' }} />
                 <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
-                <Tooltip formatter={(value) => [`${value} W`, 'Potência']} />
+                <Tooltip formatter={(value) => [`${formatNumberBR(Number(value), 1)} W`, 'Potência']} />
                 <Bar dataKey="watts" radius={[4, 4, 0, 0]}>
                   {poeChartData.map((entry, idx) => (
                     <Cell key={idx} fill={entry.fill} />
@@ -139,7 +144,7 @@ export function OverviewModule({
             <div>
               <h3 className="font-display text-sm font-bold text-[#0B1B34]">Capacidade de Armazenamento (TB)</h3>
               <p className="text-xs text-slate-500">
-                {project.storage.retentionDays} dias · {project.storage.recordingMode} · {calc.storage.dailyStorageTB.toFixed(3)} TB/dia
+                {formatIntBR(project.storage.retentionDays)} dias · {project.storage.recordingMode} · {formatNumberBR(calc.storage.dailyStorageTB, 3)} TB/dia
               </p>
             </div>
             <button
@@ -149,14 +154,13 @@ export function OverviewModule({
               Ajustar NVR
             </button>
           </div>
-          <div className="h-60">
+          <div className="h-52">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={storageChartData} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                 <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#475569' }} />
                 <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
-                <Tooltip formatter={(value) => [`${value} TB`, 'Capacidade']} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
+                <Tooltip formatter={(value) => [`${formatNumberBR(Number(value), 2)} TB`, 'Capacidade']} />
                 <Bar dataKey="tb" name="Capacidade (TB)" radius={[4, 4, 0, 0]}>
                   {storageChartData.map((entry, idx) => (
                     <Cell key={idx} fill={entry.fill} />
@@ -164,6 +168,14 @@ export function OverviewModule({
                 </Bar>
               </BarChart>
             </ResponsiveContainer>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-[11px] text-slate-600">
+            {storageChartData.map((entry) => (
+              <span key={entry.name} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ backgroundColor: entry.fill }} />
+                <span>{entry.name}</span>
+              </span>
+            ))}
           </div>
         </div>
       </div>
@@ -209,12 +221,12 @@ export function OverviewModule({
           <dl className="space-y-2.5 text-sm">
             {[
               ['Cabeamento', `${project.cabling.category} · ${project.cabling.shielding}`],
-              ['Metragem c/ sobras', `${Math.ceil(calc.cabling.totalWithSlackM)} m (${calc.cabling.boxes305m} cx)`],
-              ['Distância máxima', `${calc.cabling.maxDistanceM.toFixed(1)} m`],
-              ['Patch Panels / Cords', `${calc.cabling.patchPanels24p} / ${calc.cabling.patchCords}`],
+              ['Metragem c/ sobras', `${formatIntBR(calc.cabling.totalWithSlackRoundedM)} m (${formatIntBR(calc.cabling.boxes305m)} cx)`],
+              ['Distância máxima', `${formatNumberBR(calc.cabling.maxDistanceM, 1)} m`],
+              ['Patch Panels / Cords', `${formatIntBR(calc.cabling.patchPanels24p)} / ${formatIntBR(calc.cabling.patchCords)}`],
               ['Padrão PoE exigido', calc.cameras.highestPoEStandard],
-              ['Switches instalados', `${calc.switches.totalSwitchUnits} un (${calc.switches.totalInstalledPorts} portas)`],
-              ['NVR / Canais', `${project.storage.nvrCount}× ${project.storage.nvrChannels}ch (${calc.storage.nvrTotalChannels} ch)`],
+              ['Switches instalados', `${formatIntBR(calc.switches.totalSwitchUnits)} un (${formatIntBR(calc.switches.totalInstalledPorts)} portas)`],
+              ['NVR / Canais', `${formatIntBR(project.storage.nvrCount)}× ${formatIntBR(project.storage.nvrChannels)}ch (${formatIntBR(calc.storage.nvrTotalChannels)} ch)`],
               ['Segmentação VLAN', project.network.vlanSegmented ? 'Habilitada' : 'Não configurada'],
             ].map(([k, v]) => (
               <div key={k} className="flex items-center justify-between gap-2">

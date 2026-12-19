@@ -1,7 +1,7 @@
 import { FileDown, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
 import type { ProjectCalculations } from '../../engine/calculations';
 import { makeId } from '../../engine/defaults';
-import { exportCommercialProposalPdf, formatBRL } from '../../lib/pdfExport';
+import { formatBRL, formatNumberBR } from '../../lib/formatters';
 import type {
   CommercialConfig,
   CommercialLineItem,
@@ -43,11 +43,13 @@ export function CommercialModule({
   calc,
   onChangeCommercial,
   onSaveProposalHistory,
+  onExportProposalPdf,
 }: {
   project: ProjectRecord;
   calc: ProjectCalculations;
   onChangeCommercial: (next: CommercialConfig) => void;
   onSaveProposalHistory: () => void;
+  onExportProposalPdf: () => void;
 }) {
   const comm = project.commercial;
 
@@ -107,7 +109,7 @@ export function CommercialModule({
               <Save className="w-4 h-4" />
               Registrar no Histórico
             </button>
-            <button className={btnPrimaryCls} onClick={() => exportCommercialProposalPdf(project, calc)}>
+            <button className={btnPrimaryCls} onClick={onExportProposalPdf}>
               <FileDown className="w-4 h-4" />
               Gerar Proposta PDF
             </button>
@@ -140,8 +142,8 @@ export function CommercialModule({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <KpiCard label="Materiais / Equipamentos" value={formatBRL(calc.commercial.equipmentSubtotal)} />
         <KpiCard label="Instalação + Mão de Obra" value={formatBRL(calc.commercial.servicesSubtotal)} />
-        <KpiCard label="Custo Base Total" value={formatBRL(calc.commercial.baseCost)} sublabel={`Margem: ${comm.marginPercent}%`} />
-        <KpiCard label="Valor Final da Proposta" value={formatBRL(calc.commercial.finalPrice)} tone="ok" sublabel={`Desconto: ${comm.discountPercent}%`} />
+        <KpiCard label="Custo Base Total" value={formatBRL(calc.commercial.baseCost)} sublabel={`Margem: ${formatNumberBR(comm.marginPercent, 1)}%`} />
+        <KpiCard label="Valor Final da Proposta" value={formatBRL(calc.commercial.finalPrice)} tone="ok" sublabel={`Desconto: ${formatNumberBR(comm.discountPercent, 1)}%`} />
       </div>
 
       {/* BOM & Manual Pricing */}
@@ -175,8 +177,8 @@ export function CommercialModule({
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-50 text-xs text-slate-600 border-b border-slate-200">
-                  <th className="py-2.5 px-3 font-semibold">Descrição</th>
-                  <th className="py-2.5 px-3 font-semibold w-28">Categoria</th>
+                  <th className="py-2.5 px-3 font-semibold min-w-[280px]">Descrição</th>
+                  <th className="py-2.5 px-3 font-semibold w-44 min-w-[160px]">Categoria</th>
                   <th className="py-2.5 px-3 font-semibold w-20 text-right">Qtd</th>
                   <th className="py-2.5 px-3 font-semibold w-20">Un.</th>
                   <th className="py-2.5 px-3 font-semibold w-36 text-right">Preço Unit. (R$)</th>
@@ -189,7 +191,7 @@ export function CommercialModule({
                   const sub = Math.max(0, it.quantity) * Math.max(0, it.unitPrice);
                   return (
                     <tr key={it.id}>
-                      <td className="p-2">
+                      <td className="p-2 min-w-[280px]">
                         <input
                           className={`${inputCls} py-1.5 text-xs`}
                           value={it.description}
@@ -197,7 +199,7 @@ export function CommercialModule({
                           placeholder="Descrição do item"
                         />
                       </td>
-                      <td className="p-2">
+                      <td className="p-2 min-w-[160px]">
                         <select
                           className={`${inputCls} py-1.5 text-xs`}
                           value={it.category}
@@ -310,7 +312,7 @@ export function CommercialModule({
             />
           </Field>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="space-y-4">
           <Field label="Condições de Pagamento">
             <input
               className={inputCls}
@@ -319,10 +321,12 @@ export function CommercialModule({
             />
           </Field>
           <Field label="Observações Comerciais">
-            <input
-              className={inputCls}
+            <textarea
+              rows={3}
+              className={`${inputCls} min-h-[84px] resize-y leading-relaxed`}
               value={comm.notes}
               onChange={(e) => onChangeCommercial({ ...comm, notes: e.target.value })}
+              placeholder="Garantia, prazo de entrega, exclusões de infraestrutura civil ou observações da proposta."
             />
           </Field>
         </div>

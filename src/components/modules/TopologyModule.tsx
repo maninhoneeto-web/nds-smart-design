@@ -1,5 +1,11 @@
 import { FileDown } from 'lucide-react';
 import type { ProjectCalculations } from '../../engine/calculations';
+import {
+  formatDateBR,
+  formatDiskAllocation,
+  formatIntBR,
+  formatNumberBR,
+} from '../../lib/formatters';
 import type { ProjectRecord } from '../../types/project';
 import { btnPrimaryCls, SectionHeader } from '../shared/UiPrimitives';
 
@@ -12,19 +18,23 @@ export function TopologySvgCanvas({
   calc: ProjectCalculations;
   svgRef?: React.RefObject<SVGSVGElement | null>;
 }) {
-  const groups = project.cameraGroups.slice(0, 6);
-  const switches = project.switches.slice(0, 5);
+  const groups = project.cameraGroups.slice(0, 8);
+  const switches = project.switches;
+  const maxRows = Math.max(groups.length, switches.length, 1);
   const width = 1120;
-  const height = 500;
+  const height = Math.max(520, 120 + maxRows * 74);
 
   const camY = (i: number, total: number) =>
-    total <= 1 ? height / 2 : 70 + (i / (total - 1)) * (height - 140);
+    total <= 1 ? height / 2 - 14 : 78 + (i / (total - 1)) * (height - 176);
   const swY = (i: number, total: number) =>
-    total <= 1 ? height / 2 : 105 + (i / (total - 1)) * (height - 210);
+    total <= 1 ? height / 2 - 14 : 108 + (i / (total - 1)) * (height - 236);
 
   const fiber = calc.network.fiberBackboneRecommended;
   const uplinkColor = fiber ? '#DC2626' : '#0284C7';
-  const uplinkLabel = fiber ? 'Fibra Óptica / SFP+' : `${project.cabling.category} Uplink`;
+  const uplinkBadge = fiber ? 'FIBRA SFP+' : `CAT6 ${formatNumberBR(project.network.uplinkSpeedMbps / 1000, project.network.uplinkSpeedMbps % 1000 === 0 ? 0 : 1)}G`;
+  const nvrCount = Math.max(1, Math.round(project.storage.nvrCount || 1));
+  const diskAllocLabel = formatDiskAllocation(calc.storage.recommendedDiskCount, project.storage.diskCapacityTB, nvrCount);
+  const estDays = formatNumberBR(calc.storage.retentionEstimateWithRecommendedDisksDays, 0);
 
   return (
     <svg
@@ -57,17 +67,37 @@ export function TopologySvgCanvas({
       {groups.map((g, gi) => {
         const y1 = camY(gi, groups.length);
         const swIdx = switches.length > 0 ? gi % switches.length : 0;
-        const y2 = switches.length > 0 ? swY(swIdx, switches.length) : height / 2;
+        const y2 = switches.length > 0 ? swY(swIdx, switches.length) : height / 2 - 14;
+        const midY = (y1 + y2) / 2;
+        const label = g.powerMethod === 'PoE+' ? 'PoE+' : g.powerMethod === 'PoE' ? 'PoE' : 'Fonte';
         return (
           <g key={`link-cam-${g.id}`}>
             <path
-              d={`M 210 ${y1} C 240 ${y1}, 250 ${y2}, 280 ${y2}`}
+              d={`M 210 ${y1} C 236 ${y1}, 252 ${y2}, 280 ${y2}`}
               fill="none"
               stroke="#0284C7"
               strokeWidth="2"
             />
-            <text x="234" y={(y1 + y2) / 2 - 5} fontSize="8.5" fill="#0369A1" fontFamily="IBM Plex Mono, monospace" textAnchor="middle">
-              {g.powerMethod}
+            <rect
+              x="221"
+              y={midY - 21}
+              width="36"
+              height="13"
+              rx="3"
+              fill="#FFFFFF"
+              stroke="#BAE6FD"
+              strokeWidth="0.7"
+            />
+            <text
+              x="239"
+              y={midY - 12}
+              fontSize="7.5"
+              fontWeight="600"
+              fill="#0369A1"
+              fontFamily="IBM Plex Mono, monospace"
+              textAnchor="middle"
+            >
+              {label}
             </text>
           </g>
         );
@@ -76,29 +106,30 @@ export function TopologySvgCanvas({
       {/* Links: Switches -> Core Switch */}
       {switches.map((s, si) => {
         const y1 = swY(si, switches.length);
+        const coreMidY = height / 2 - 14;
         return (
           <g key={`link-sw-${s.id}`}>
             <line
               x1="455"
               y1={y1}
               x2="585"
-              y2={height / 2}
+              y2={coreMidY}
               stroke={uplinkColor}
               strokeWidth={fiber ? 3 : 2.2}
-              strokeDasharray={fiber ? undefined : '5 3'}
+              strokeDasharray={fiber ? undefined : '6 4'}
             />
-            <rect x="480" y={(y1 + height / 2) / 2 - 10} width="82" height="17" rx="3" fill="#FFFFFF" stroke={uplinkColor} strokeWidth="0.8" />
-            <text x="521" y={(y1 + height / 2) / 2 + 1.5} fontSize="8" fill={uplinkColor} fontWeight="600" textAnchor="middle" fontFamily="IBM Plex Mono, monospace">
-              {fiber ? 'FIBRA SFP+' : `${project.network.uplinkSpeedMbps / 1000}G`}
+            <rect x="479" y={(y1 + coreMidY) / 2 - 10} width="84" height="17" rx="3" fill="#FFFFFF" stroke={uplinkColor} strokeWidth="0.9" />
+            <text x="521" y={(y1 + coreMidY) / 2 + 1.5} fontSize="8" fill={uplinkColor} fontWeight="600" textAnchor="middle" fontFamily="IBM Plex Mono, monospace">
+              {uplinkBadge}
             </text>
           </g>
         );
       })}
 
       {/* Core -> Firewall -> NVR / Stations */}
-      <line x1="745" y1={height / 2} x2="800" y2={height / 2} stroke="#0B1B34" strokeWidth="2.2" />
-      <line x1="745" y1={height / 2} x2="800" y2={155} stroke="#0284C7" strokeWidth="2" />
-      <line x1="745" y1={height / 2} x2="800" y2={355} stroke="#059669" strokeWidth="2" />
+      <line x1="745" y1={height / 2 - 14} x2="800" y2={height / 2 - 14} stroke="#0B1B34" strokeWidth="2.2" />
+      <line x1="745" y1={height / 2 - 14} x2="800" y2={155} stroke="#0284C7" strokeWidth="2" />
+      <line x1="745" y1={height / 2 - 14} x2="800" y2={height - 145} stroke="#059669" strokeWidth="2" />
 
       {/* Camera group nodes */}
       {groups.map((g, gi) => {
@@ -110,7 +141,7 @@ export function TopologySvgCanvas({
               {g.quantity}× {g.cameraType} ({g.resolution === 'Personalizada' ? 'Pers.' : g.resolution})
             </text>
             <text x="12" y="34" fontSize="9" fill="#64748B" fontFamily="IBM Plex Mono, monospace">
-              {(g.quantity * g.bitrateMbps).toFixed(1)} Mbps · {(g.quantity * g.powerWatts).toFixed(0)} W · {g.codec}
+              {formatNumberBR(g.quantity * g.bitrateMbps, 1)} Mbps · {formatNumberBR(g.quantity * g.powerWatts, 0)} W · {g.codec}
             </text>
           </g>
         );
@@ -154,19 +185,19 @@ export function TopologySvgCanvas({
       )}
 
       {/* Core Switch */}
-      <g transform={`translate(585, ${height / 2 - 42})`}>
+      <g transform={`translate(585, ${height / 2 - 56})`}>
         <rect width="160" height="84" rx="7" fill="#13294B" stroke="#0284C7" strokeWidth="2" />
         <text x="80" y="24" textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#FFFFFF" fontFamily="Manrope, sans-serif">
           SWITCH CENTRAL
         </text>
         <text x="80" y="41" textAnchor="middle" fontSize="9" fill="#38BDF8" fontFamily="IBM Plex Mono, monospace">
-          {calc.network.totalAggregatedMbps.toFixed(0)} Mbps Agreg.
+          {formatNumberBR(calc.network.totalAggregatedMbps, 0)} Mbps Agreg.
         </text>
         <text x="80" y="56" textAnchor="middle" fontSize="8.5" fill="#CBD5E1" fontFamily="Public Sans, sans-serif">
           {project.network.vlanSegmented ? 'VLAN CFTV + QoS' : 'Rede Flat (Revisar)'}
         </text>
         <text x="80" y="70" textAnchor="middle" fontSize="8.5" fill="#94A3B8" fontFamily="IBM Plex Mono, monospace">
-          Backbone {project.network.uplinkSpeedMbps / 1000} Gbps
+          Backbone {formatNumberBR(project.network.uplinkSpeedMbps / 1000, project.network.uplinkSpeedMbps % 1000 === 0 ? 0 : 1)} Gbps · {formatIntBR(calc.switches.totalSwitchUnits)} sw
         </text>
       </g>
 
@@ -185,33 +216,33 @@ export function TopologySvgCanvas({
       </g>
 
       {/* NVR / Storage */}
-      <g transform={`translate(800, ${height / 2 - 42})`}>
-        <rect width="265" height="84" rx="6" fill="#0B1B34" stroke={calc.storage.nvrChannelsOk && calc.storage.nvrBandwidthOk && calc.storage.nvrBaysOk ? '#16A34A' : '#DC2626'} strokeWidth="2" />
-        <text x="16" y="25" fontSize="11.5" fontWeight="700" fill="#FFFFFF" fontFamily="Manrope, sans-serif">
-          {project.storage.nvrCount}× NVR ({calc.storage.nvrTotalChannels} Canais)
+      <g transform={`translate(800, ${height / 2 - 56})`}>
+        <rect width="275" height="88" rx="6" fill="#0B1B34" stroke={calc.storage.nvrChannelsOk && calc.storage.nvrBandwidthOk && calc.storage.nvrBaysOk ? '#16A34A' : '#DC2626'} strokeWidth="2" />
+        <text x="14" y="23" fontSize="11.5" fontWeight="700" fill="#FFFFFF" fontFamily="Manrope, sans-serif">
+          {formatIntBR(nvrCount)}× NVR ({formatIntBR(calc.storage.nvrTotalChannels)} Canais)
         </text>
-        <text x="16" y="43" fontSize="9.5" fill="#38BDF8" fontFamily="IBM Plex Mono, monospace">
-          {calc.storage.recommendedDiskCount}× {project.storage.diskCapacityTB} TB · {project.storage.raidLevel} ({calc.storage.usableCapacityTB.toFixed(1)} TB úteis)
+        <text x="14" y="41" fontSize="8.8" fill="#38BDF8" fontFamily="IBM Plex Mono, monospace">
+          {diskAllocLabel} · {project.storage.raidLevel}
         </text>
-        <text x="16" y="59" fontSize="9" fill="#CBD5E1" fontFamily="Public Sans, sans-serif">
-          Retenção: {project.storage.retentionDays} dias ({project.storage.recordingMode})
+        <text x="14" y="56" fontSize="8.8" fill="#CBD5E1" fontFamily="Public Sans, sans-serif">
+          Útil: {formatNumberBR(calc.storage.usableCapacityTB, 1)} TB · Alvo: {formatIntBR(project.storage.retentionDays)}d (est. ~{estDays}d)
         </text>
-        <text x="16" y="73" fontSize="8.5" fill="#94A3B8" fontFamily="IBM Plex Mono, monospace">
-          Banda: {calc.network.totalEstimatedTrafficMbps.toFixed(0)}/{calc.storage.nvrTotalIncomingMbps} Mbps
+        <text x="14" y="72" fontSize="8.5" fill="#94A3B8" fontFamily="IBM Plex Mono, monospace">
+          Banda: {formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)}/{formatIntBR(calc.storage.nvrTotalIncomingMbps)} Mbps · {project.storage.recordingMode}
         </text>
       </g>
 
       {/* Monitoring stations */}
-      <g transform="translate(800, 318)">
+      <g transform={`translate(800, ${height - 181})`}>
         <rect width="265" height="72" rx="6" fill="#FFFFFF" stroke="#059669" strokeWidth="1.5" />
         <text x="16" y="25" fontSize="11" fontWeight="700" fill="#0B1B34" fontFamily="Manrope, sans-serif">
-          Estações de Monitoramento ({project.network.monitoringStations})
+          Estações de Monitoramento ({formatIntBR(project.network.monitoringStations)})
         </text>
         <text x="16" y="42" fontSize="9" fill="#475569" fontFamily="Public Sans, sans-serif">
-          {project.network.streamsPerStation} stream(s) simultâneos por estação
+          {formatIntBR(project.network.streamsPerStation)} stream(s) simultâneos por estação
         </text>
         <text x="16" y="57" fontSize="8.5" fill="#059669" fontFamily="IBM Plex Mono, monospace">
-          Consumo estimado: {calc.network.monitoringTrafficMbps.toFixed(1)} Mbps
+          Consumo estimado: {formatNumberBR(calc.network.monitoringTrafficMbps, 1)} Mbps
         </text>
       </g>
 
@@ -219,12 +250,22 @@ export function TopologySvgCanvas({
       <g transform={`translate(24, ${height - 26})`}>
         <line x1="0" y1="6" x2="24" y2="6" stroke="#0284C7" strokeWidth="2.2" />
         <text x="30" y="10" fontSize="9.5" fill="#475569">Cobre PoE ({project.cabling.category})</text>
-        <line x1="175" y1="6" x2="199" y2="6" stroke="#DC2626" strokeWidth="3" />
-        <text x="205" y="10" fontSize="9.5" fill="#475569">Backbone Fibra Óptica ({uplinkLabel})</text>
-        <line x1="430" y1="6" x2="454" y2="6" stroke="#059669" strokeWidth="2" />
-        <text x="460" y="10" fontSize="9.5" fill="#475569">Fluxo de Monitoramento</text>
+
+        <line x1="168" y1="6" x2="192" y2="6" stroke="#DC2626" strokeWidth="3" />
+        <text x="198" y="10" fontSize="9.5" fill={fiber ? '#0B1B34' : '#64748B'} fontWeight={fiber ? '700' : '400'}>
+          Fibra Óptica (Backbone)
+        </text>
+
+        <line x1="342" y1="6" x2="366" y2="6" stroke="#0284C7" strokeWidth="2.2" strokeDasharray="6 4" />
+        <text x="372" y="10" fontSize="9.5" fill={!fiber ? '#0B1B34' : '#64748B'} fontWeight={!fiber ? '700' : '400'}>
+          Uplink Cobre {project.cabling.category}
+        </text>
+
+        <line x1="504" y1="6" x2="528" y2="6" stroke="#059669" strokeWidth="2" />
+        <text x="534" y="10" fontSize="9.5" fill="#475569">Fluxo de Monitoramento</text>
+
         <text x={width - 48} y="10" textAnchor="end" fontSize="9.5" fill="#64748B" fontFamily="IBM Plex Mono, monospace">
-          NDS SMART DESIGN · {project.projectDate}
+          NDS SMART DESIGN · {formatDateBR(project.projectDate)}
         </text>
       </g>
     </svg>

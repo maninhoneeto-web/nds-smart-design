@@ -8,6 +8,14 @@ import type {
   RaidLevel,
   SwitchSpec,
 } from '../types/project';
+import {
+  formatDiskAllocation,
+  formatIntBR,
+  formatNumberBR,
+  roundUpCableMeters,
+} from '../lib/formatters';
+
+export const STANDARD_HDD_SIZES_TB = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20];
 
 export const POE_STANDARDS = {
   af: { label: 'IEEE 802.3af' as PoEStandard, pseW: 15.4, pdW: 12.95 },
@@ -99,7 +107,8 @@ export interface SwitchEvaluation {
   poeBudgetOk: boolean;
   portsOk: boolean;
   trafficMbps: number;
-  uplinkCapacityMbps: number;
+  uplinkCapacityMbps: number; // global uplink reference used for consistent %
+  physicalPortSpeedMbps: number; // hardware SFP+/2.5G/1G port speed per switch unit
   uplinkUtilizationPct: number;
   requiredSwitchingGbps: number;
   switchingOk: boolean;
@@ -123,6 +132,7 @@ export interface ProjectCalculations {
     maxDistanceM: number;
     totalPermanentCableM: number;
     totalWithSlackM: number;
+    totalWithSlackRoundedM: number;
     boxes305m: number;
     rj45Connectors: number;
     keystoneJacks: number;
@@ -285,7 +295,8 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
   const termPerLinkM = Math.max(0, cabling.terminationAllowanceM || 0) * 2;
   const slackFactor = 1 + Math.max(0, cabling.slackPercent || 0) / 100;
   const totalWithSlackM = (totalPermanentCableM + totalPoints * termPerLinkM) * slackFactor;
-  const boxes305m = totalWithSlackM > 0 ? Math.ceil(totalWithSlackM / 305) : 0;
+  const totalWithSlackRoundedM = roundUpCableMeters(totalWithSlackM);
+  const boxes305m = totalWithSlackRoundedM > 0 ? Math.ceil(totalWithSlackRoundedM / 305) : 0;
   const rj45Connectors = totalPoints > 0 ? Math.ceil(totalPoints * 2 * 1.05) : 0;
   const keystoneJacks = totalPoints;
   const patchPanels24p = totalPoints > 0 ? Math.ceil(totalPoints / 24) : 0;
@@ -318,13 +329,28 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
     recommendedMinSwitchesByPorts24
   );
 
-  // 4. Switches Evaluation
+  // 4. Network Traffic (computed before switch evaluations so uplink rules are 100% unified)
   const avgBitratePerCamMbps = totalCameras > 0 ? rawVideoTrafficMbps / totalCameras : 0;
   const uplinkCapacityMbps = Math.max(100, network.uplinkSpeedMbps || 1000);
+  const growthTrafficMbps = rawVideoTrafficMbps * growthFactor;
+  const totalEstimatedTrafficMbps = growthTrafficMbps * overheadFactor;
+  const monitoringTrafficMbps =
+    Math.max(0, network.monitoringStations || 0) *
+    Math.max(0, network.streamsPerStation || 0) *
+    Math.max(avgBitratePerCamMbps, 1);
+  const totalAggregatedMbps = totalEstimatedTrafficMbps + monitoringTrafficMbps;
+  const uplinkUtilizationPct =
+    uplinkCapacityMbps > 0 ? (totalAggregatedMbps / uplinkCapacityMbps) * 100 : 999;
+
+  // 5. Switches Evaluation (same PoE loss + margin + growth rule & same uplink reference as global summary)
   let totalSwitchUnits = 0;
   let totalInstalledPorts = 0;
   let totalAssignedCameras = 0;
   let totalSwitchingCapacityGbps = 0;
+  const assignedSumPreview = switches.reduce(
+    (acc, sw) => acc + Math.max(0, Math.round(sw.assignedCameraCount || 0)),
+    0
+  );
 
   const evaluations: SwitchEvaluation[] = switches.map((sw) => {
     const unitCount = Math.max(1, Math.round(sw.quantity || 1));
@@ -342,19 +368,29 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
     const portsAvailable = Math.max(0, totalPortsForLine - assigned);
     const portUtilizationPct = totalPortsForLine > 0 ? (assigned / totalPortsForLine) * 100 : 999;
 
+    // Unified PoE formula: includes cable loss + PoE margin + growth margin
     const estimatedPoELoadW =
       sw.assignedPoELoadOverrideW !== undefined && sw.assignedPoELoadOverrideW > 0
         ? sw.assignedPoELoadOverrideW
-        : assigned * avgCamPseW * poeMarginFactor;
+        : assigned * avgCamPseW * poeMarginFactor * growthFactor;
     const poeRemainingW = totalPoEBudgetForLine - estimatedPoELoadW;
     const poeUtilizationPct =
       totalPoEBudgetForLine > 0 ? (estimatedPoELoadW / totalPoEBudgetForLine) * 100 : estimatedPoELoadW > 0 ? 999 : 0;
 
-    const perUnitUplinkSpeed =
+    // Unified Uplink formula: evaluate against the configured global uplink speed and proportional monitoring traffic
+    const physicalPortSpeedMbps =
       sw.sfpPlusPorts > 0 ? 10000 : sw.ports2_5G > 0 ? 2500 : sw.sfpPorts > 0 || sw.gigabitPorts > 0 ? 1000 : uplinkCapacityMbps;
-    const swUplinkSpeed = perUnitUplinkSpeed * unitCount;
-    const trafficMbps = assigned * avgBitratePerCamMbps * growthFactor * overheadFactor;
-    const uplinkUtilizationPct = swUplinkSpeed > 0 ? (trafficMbps / swUplinkSpeed) * 100 : 999;
+    const shareOfMonitoring =
+      assignedSumPreview > 0
+        ? assigned / assignedSumPreview
+        : switches.length > 0
+        ? 1 / switches.length
+        : 0;
+    const trafficMbps =
+      assigned * avgBitratePerCamMbps * growthFactor * overheadFactor +
+      monitoringTrafficMbps * shareOfMonitoring;
+    const swUplinkUtilizationPct =
+      uplinkCapacityMbps > 0 ? (trafficMbps / uplinkCapacityMbps) * 100 : 999;
 
     const requiredSwitchingPerUnit =
       (sw.gigabitPorts * 2 + sw.ports2_5G * 5 + sw.sfpPorts * 2 + sw.sfpPlusPorts * 20) || sw.totalPorts * 2;
@@ -378,8 +414,9 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       poeBudgetOk: totalPoEBudgetForLine >= estimatedPoELoadW,
       portsOk: totalPortsForLine >= portsRequired,
       trafficMbps,
-      uplinkCapacityMbps: swUplinkSpeed,
-      uplinkUtilizationPct,
+      uplinkCapacityMbps,
+      physicalPortSpeedMbps,
+      uplinkUtilizationPct: swUplinkUtilizationPct,
       requiredSwitchingGbps,
       switchingOk,
     };
@@ -387,17 +424,6 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
 
   const unassignedCameras = totalCameras - totalAssignedCameras;
   const recommendedMinSwitchingGbps = evaluations.reduce((acc, e) => acc + e.requiredSwitchingGbps, 0);
-
-  // 5. Network Traffic
-  const growthTrafficMbps = rawVideoTrafficMbps * growthFactor;
-  const totalEstimatedTrafficMbps = growthTrafficMbps * overheadFactor;
-  const monitoringTrafficMbps =
-    Math.max(0, network.monitoringStations || 0) *
-    Math.max(0, network.streamsPerStation || 0) *
-    Math.max(avgBitratePerCamMbps, 1);
-  const totalAggregatedMbps = totalEstimatedTrafficMbps + monitoringTrafficMbps;
-  const uplinkUtilizationPct =
-    uplinkCapacityMbps > 0 ? (totalAggregatedMbps / uplinkCapacityMbps) * 100 : 999;
   const fiberBackboneRecommended = fiberRecommended || totalAggregatedMbps > 700 || cabling.racksCount > 1;
   const vlanRecommended = !network.vlanSegmented && totalCameras >= 8;
 
@@ -465,7 +491,7 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       recommendation:
         'Instalar rack/switch PoE intermediário ou enlace em fibra óptica com conversor/SFP próximo ao setor remoto.',
       fixSuggestion: `Reposicione ou adicione ${intermediateSwitchesSuggested} switch(es) de borda com uplink em fibra óptica.`,
-      metric: `Máx: ${maxDistanceM.toFixed(1)} m`,
+      metric: `Máx: ${formatNumberBR(maxDistanceM, 1)} m`,
     });
   } else if (exceededPermanentCount > 0) {
     diagnostics.push({
@@ -478,9 +504,18 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       recommendation:
         'Validar comprimento real com certificador de cabeamento ou prever switch intermediário/extensor PoE.',
       fixSuggestion: 'Limite cada trecho permanente a até 90 m ou utilize backbone óptico entre setores.',
-      metric: `Máx: ${maxDistanceM.toFixed(1)} m`,
+      metric: `Máx: ${formatNumberBR(maxDistanceM, 1)} m`,
     });
   }
+
+  const externalCameraGroups = cameraGroups.filter((g) => {
+    if (g.quantity <= 0) return false;
+    const text = `${g.name} ${g.brand} ${g.model}`.toLowerCase();
+    return /extern|fachada|per[ií]metr|rua|port[aã]o|p[aá]tio|estacion|muro|poste|jardim|cobertura|ip6[5-8]|\blpr\b/.test(text);
+  });
+  const hasBulletOrExternal =
+    externalCameraGroups.length > 0 ||
+    cameraGroups.some((g) => g.quantity > 0 && (g.cameraType === 'Bullet' || g.cameraType === 'PTZ'));
 
   if (cabling.environment === 'Externa' && cabling.category === 'Cat5e') {
     diagnostics.push({
@@ -489,8 +524,30 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       category: 'Cabeamento',
       title: 'Cabeamento externo especificado como Cat5e',
       consequence: 'Menor imunidade a ruído e menor capacidade térmica para tráfego PoE+ contínuo em ambientes externos.',
-      recommendation: 'Utilizar cabo Cat6 ou Cat6A com capa resistente a UV e gel/dupla proteção para áreas externas.',
-      fixSuggestion: 'Altere a categoria do cabeamento para Cat6 (Externo / Blindado quando próximo a rede elétrica).',
+      recommendation: 'Utilizar cabo Cat6 ou Cat6A com capa resistente a UV, dupla capa ou eletroduto externo.',
+      fixSuggestion: 'Altere a categoria para Cat6 (Externo / UV ou em eletroduto; blindado se próximo à rede elétrica).',
+    });
+  } else if (hasBulletOrExternal && cabling.environment !== 'Externa') {
+    diagnostics.push({
+      id: 'cable-ext-cameras',
+      severity: 'warning',
+      category: 'Cabeamento',
+      title: 'Câmeras externas detectadas com cabeamento definido como "Interna"',
+      consequence: 'Cabos de capa interna ressecam com radiação UV, chuva e variação térmica, causando infiltrações e curto no PoE.',
+      recommendation:
+        'Para trechos expostos (ex.: Bullet/PTZ/LPR externas), especifique cabo UV / dupla capa ou proteção em eletroduto externo.',
+      fixSuggestion: 'Atualize o ambiente em Cabeamento & PoE para "Externa" ou preveja eletroduto vedado para os trechos externos.',
+      metric: externalCameraGroups.length > 0 ? `${externalCameraGroups.reduce((a, g) => a + g.quantity, 0)} câm. ext.` : 'Bullet/PTZ',
+    });
+  } else if (cabling.environment === 'Externa') {
+    diagnostics.push({
+      id: 'cable-ext-uv-check',
+      severity: 'info',
+      category: 'Cabeamento',
+      title: 'Instalação externa: confirmar cabo UV / dupla capa ou eletroduto',
+      consequence: 'Mesmo com Cat6/Cat6A, cabos sem proteção contra raios UV e umidade degradam prematuramente em áreas externas.',
+      recommendation: 'Adotar cabo externo com capa UV / dupla capa (ou gel) e eletroduto externo com caixas de passagem IP66.',
+      fixSuggestion: 'Valide na lista de materiais e junto ao fornecedor se o cabo escolhido possui certificação externa/UV.',
     });
   }
 
@@ -512,10 +569,10 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       severity: 'critical',
       category: 'PoE',
       title: 'Nenhum switch cadastrado para alimentar as câmeras PoE',
-      consequence: `Há ${poeCameras} câmeras PoE demandando ${requiredBudgetWithMarginsW.toFixed(1)} W sem infraestrutura de comutação/alimentação.`,
+      consequence: `Há ${poeCameras} câmeras PoE demandando ${formatNumberBR(requiredBudgetWithMarginsW, 1)} W sem infraestrutura de comutação/alimentação.`,
       recommendation: `Dimensionar ao menos ${Math.max(1, recommendedSwitchCount24x370W)} switch(es) PoE gerenciáveis de 24 portas / 370 W (referência).`,
       fixSuggestion: 'Adicione switches no módulo de Switches e distribua as câmeras.',
-      metric: `${requiredBudgetWithMarginsW.toFixed(0)} W necessários`,
+      metric: `${formatNumberBR(requiredBudgetWithMarginsW, 0)} W necessários`,
     });
   }
 
@@ -529,8 +586,8 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
         'Desligamento aleatório de câmeras (principalmente à noite ao ligar infravermelho/PTZ) e instabilidade térmica nos switches.',
       recommendation:
         'Substituir por switches de maior orçamento PoE ou adicionar um switch PoE complementar para balancear a carga.',
-      fixSuggestion: `Déficit de ${Math.abs(poeBalanceW).toFixed(1)} W. Eleve a capacidade PoE instalada para no mínimo ${Math.ceil(requiredBudgetWithMarginsW)} W.`,
-      metric: `${poeUtilizationPct.toFixed(0)}% de uso`,
+      fixSuggestion: `Déficit de ${formatNumberBR(Math.abs(poeBalanceW), 1)} W. Eleve a capacidade PoE instalada para no mínimo ${formatIntBR(Math.ceil(requiredBudgetWithMarginsW))} W.`,
+      metric: `${formatNumberBR(poeUtilizationPct, 0)}% de uso`,
     });
   } else if (poeCameras > 0 && switches.length > 0 && poeUtilizationPct > 85) {
     diagnostics.push({
@@ -541,7 +598,7 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       consequence: 'Pouca margem para picos de consumo de IR, aquecedores de domes ou futuras adições de câmeras.',
       recommendation: 'Manter a utilização ideal abaixo de 75%–80% do orçamento nominal do switch.',
       fixSuggestion: 'Rebalanceie câmeras de maior potência ou adicione um switch com orçamento extra.',
-      metric: `${poeUtilizationPct.toFixed(0)}% de uso`,
+      metric: `${formatNumberBR(poeUtilizationPct, 0)}% de uso`,
     });
   }
 
@@ -565,10 +622,10 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
         severity: 'critical',
         category: 'PoE',
         title: `Potência por porta do switch "${labelName}" inferior à câmera mais exigente`,
-        consequence: `Câmera de ${highestSingleCameraPdW.toFixed(1)} W não inicializará ou sofrerá reset contínuo (porta limitada a ${ev.sw.maxWattsPerPort} W).`,
+        consequence: `Câmera de ${formatNumberBR(highestSingleCameraPdW, 1)} W não inicializará ou sofrerá reset contínuo (porta limitada a ${ev.sw.maxWattsPerPort} W).`,
         recommendation: `Utilizar switch compatível com ${highestStd.standard} ou injetor/fonte dedicada para câmeras PTZ/alta potência.`,
         fixSuggestion: 'Altere para um switch PoE+/PoE++ ou alimente a câmera PTZ com fonte individual.',
-        metric: `${ev.sw.maxWattsPerPort} W vs ${highestSingleCameraPdW.toFixed(1)} W`,
+        metric: `${ev.sw.maxWattsPerPort} W vs ${formatNumberBR(highestSingleCameraPdW, 1)} W`,
       });
     }
     if (!ev.poeBudgetOk) {
@@ -577,10 +634,10 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
         severity: 'critical',
         category: 'PoE',
         title: `Orçamento PoE do switch "${labelName}" excedido`,
-        consequence: `Carga estimada de ${ev.estimatedPoELoadW.toFixed(1)} W ultrapassa o orçamento de ${ev.totalPoEBudgetForLine} W deste conjunto.`,
+        consequence: `Carga estimada (c/ margens e expansão) de ${formatNumberBR(ev.estimatedPoELoadW, 1)} W ultrapassa o orçamento de ${formatIntBR(ev.totalPoEBudgetForLine)} W deste conjunto.`,
         recommendation: 'Aumentar a quantidade de switches, redistribuir câmeras ou usar modelo com maior orçamento PoE.',
         fixSuggestion: 'Adicione unidade(s) ou mova parte das câmeras para outro switch com folga de potência.',
-        metric: `${ev.poeUtilizationPct.toFixed(0)}%`,
+        metric: `${formatNumberBR(ev.poeUtilizationPct, 0)}%`,
       });
     }
     if (ev.uplinkUtilizationPct > 85) {
@@ -588,11 +645,11 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
         id: `sw-uplink-${ev.sw.id}`,
         severity: ev.uplinkUtilizationPct > 100 ? 'critical' : 'warning',
         category: 'Rede',
-        title: `Uplink do switch "${ev.sw.name}" saturado ou próximo do limite`,
+        title: `Uplink do switch "${labelName}" saturado ou próximo do limite`,
         consequence: 'Perda de quadros (frame drop), atraso em visualização ao vivo e falhas de gravação em cenas de alto movimento.',
         recommendation: 'Migrar o uplink para SFP+ 10 Gbps ou configurar Link Aggregation (LACP).',
-        fixSuggestion: 'Selecione switch com porta SFP+ 10G ou reduza a quantidade de câmeras neste switch.',
-        metric: `${ev.uplinkUtilizationPct.toFixed(0)}%`,
+        fixSuggestion: 'Selecione velocidade de uplink superior (2,5G / 10G SFP+) ou reduza a quantidade de câmeras neste switch.',
+        metric: `${formatNumberBR(ev.uplinkUtilizationPct, 0)}%`,
       });
     }
   });
@@ -615,11 +672,11 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       id: 'backbone-uplink',
       severity: uplinkUtilizationPct > 95 ? 'critical' : 'warning',
       category: 'Rede',
-      title: `Tráfego agregado consome ${uplinkUtilizationPct.toFixed(0)}% da capacidade do uplink principal`,
+      title: `Tráfego agregado consome ${formatNumberBR(uplinkUtilizationPct, 0)}% da capacidade do uplink principal`,
       consequence: 'Gargalo na comunicação entre switches de borda, switch central e servidor/NVR.',
       recommendation: 'Dimensionar backbone em fibra óptica de 10 Gbps (SFP+) para tráfego agregado acima de 700 Mbps.',
-      fixSuggestion: 'Aumente a velocidade do uplink principal para 2.5 Gbps ou 10 Gbps (SFP+).',
-      metric: `${totalAggregatedMbps.toFixed(0)} Mbps`,
+      fixSuggestion: 'Aumente a velocidade do uplink principal para 2,5 Gbps ou 10 Gbps (SFP+).',
+      metric: `${formatNumberBR(totalAggregatedMbps, 0)} Mbps`,
     });
   }
 
@@ -656,20 +713,31 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       title: 'Largura de banda de entrada do(s) NVR(s) excedida',
       consequence: 'Queda de gravação, travamento do gravador e lacunas na linha do tempo de vídeo.',
       recommendation: 'Distribuir câmeras entre múltiplos NVRs ou selecionar modelo com maior throughput de entrada.',
-      fixSuggestion: `Necessário: ${totalEstimatedTrafficMbps.toFixed(0)} Mbps; instalado: ${nvrTotalIncomingMbps} Mbps.`,
-      metric: `${nvrBandwidthUtilizationPct.toFixed(0)}%`,
+      fixSuggestion: `Necessário: ${formatNumberBR(totalEstimatedTrafficMbps, 0)} Mbps; instalado: ${formatIntBR(nvrTotalIncomingMbps)} Mbps.`,
+      metric: `${formatNumberBR(nvrBandwidthUtilizationPct, 0)}%`,
     });
   }
 
   if (!nvrBaysOk) {
+    const largerSizes = STANDARD_HDD_SIZES_TB.filter((tb) => tb > storage.diskCapacityTB);
+    const suggestionSizes =
+      largerSizes.length > 0
+        ? `Aumentar a capacidade unitária dos discos para opções maiores (${largerSizes
+            .slice(0, 3)
+            .map((tb) => `${tb} TB`)
+            .join(' / ')}) ou adicionar NVR com mais baias.`
+        : 'Adicionar outro gravador/NVR com mais baias ou migrar para storage corporativo (RAID dedicado).';
     diagnostics.push({
       id: 'nvr-bays',
       severity: 'critical',
       category: 'Armazenamento',
       title: 'Baias de disco insuficientes para a retenção desejada',
-      consequence: `São necessários ${recommendedDiskCount} disco(s) de ${storage.diskCapacityTB} TB em ${storage.raidLevel}, mas há apenas ${installedDiskBays} baia(s).`,
-      recommendation: 'Aumentar a capacidade unitária dos discos (ex.: 8 TB / 10 TB / 12 TB) ou adicionar baias/NVR.',
-      fixSuggestion: 'Eleve a capacidade dos discos ou adicione outro gravador/storage.',
+      consequence: `São necessários ${formatDiskAllocation(recommendedDiskCount, storage.diskCapacityTB, nvrCount)} em ${storage.raidLevel}, mas há apenas ${formatIntBR(installedDiskBays)} baia(s) instalada(s)${nvrCount > 1 ? ` no total (${storage.nvrBays}/NVR)` : ''}.`,
+      recommendation: suggestionSizes,
+      fixSuggestion:
+        largerSizes.length > 0
+          ? `Selecione discos maiores (${largerSizes.slice(0, 3).map((tb) => `${tb} TB`).join(', ')}) ou aumente a quantidade de baias/NVRs.`
+          : 'Adicione mais NVRs ou baias de armazenamento.',
       metric: `${recommendedDiskCount}/${installedDiskBays} baias`,
     });
   }
@@ -715,43 +783,53 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
   let matIdx = 1;
   cameraGroups.forEach((g) => {
     if (g.quantity > 0) {
+      const resLabel = g.resolution === 'Personalizada' ? g.customResolution || '' : g.resolution;
+      const brandModel = [g.brand, g.model].filter(Boolean).join(' ').trim();
       materials.push({
         id: `mat-${matIdx++}`,
         category: 'Equipamento',
-        description: `Câmera IP ${g.cameraType} ${g.resolution === 'Personalizada' ? g.customResolution || '' : g.resolution}${g.brand || g.model ? ` — ${g.brand} ${g.model}`.trim() : ` (${g.name})`}`,
+        description: `Câmera IP ${g.cameraType} ${resLabel}${brandModel ? ` — ${brandModel}` : ` (${g.name})`}`,
         unit: 'un',
         quantity: g.quantity,
-        specNote: `${g.codec} · ${g.fps} FPS · ${g.bitrateMbps} Mbps · ${g.powerWatts} W (${g.powerMethod})`,
+        specNote: `${g.codec} · ${g.fps} FPS · ${formatNumberBR(g.bitrateMbps, 1)} Mbps · ${formatNumberBR(g.powerWatts, 1)} W (${g.powerMethod})`,
       });
     }
   });
   switches.forEach((s) => {
     const qty = Math.max(1, Math.round(s.quantity || 1));
+    const swSpec = [
+      s.managed ? 'Gerenciável' : '',
+      `${s.totalPorts}P`,
+      s.poeBudgetW > 0 ? `PoE ${formatIntBR(s.poeBudgetW)}W` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const brandModel = [s.brand, s.model].filter(Boolean).join(' ').trim();
     materials.push({
       id: `mat-${matIdx++}`,
       category: 'Equipamento',
-      description: `Switch ${s.managed ? 'Gerenciável ' : ''}${s.totalPorts}P ${s.poeBudgetW > 0 ? `PoE ${s.poeBudgetW}W` : ''} — ${s.brand} ${s.model}`.trim(),
+      description: `Switch ${swSpec}${brandModel ? ` — ${brandModel}` : ''}`,
       unit: 'un',
       quantity: qty,
-      specNote: `${s.location || 'Rack'} · ${s.switchingCapacityGbps} Gbps · máx ${s.maxWattsPerPort} W/porta`,
+      specNote: `${s.location || 'Rack'} · ${formatIntBR(s.switchingCapacityGbps)} Gbps · máx ${formatIntBR(s.maxWattsPerPort)} W/porta`,
     });
   });
   if (totalCameras > 0) {
     materials.push({
       id: `mat-${matIdx++}`,
       category: 'Equipamento',
-      description: `NVR ${storage.nvrChannels} Canais / ${storage.nvrBays} Baias / ${storage.nvrIncomingMbps} Mbps`,
+      description: `NVR ${storage.nvrChannels} Canais / ${storage.nvrBays} Baias / ${formatIntBR(storage.nvrIncomingMbps)} Mbps`,
       unit: 'un',
       quantity: nvrCount,
-      specNote: `Retenção: ${storage.retentionDays} dias (${storage.recordingMode}) · ${storage.raidLevel}`,
+      specNote: `Retenção alvo: ${storage.retentionDays} dias (est. ~${formatNumberBR(retentionEstimateWithRecommendedDisksDays, 0)} dias) · ${storage.recordingMode} · ${storage.raidLevel}`,
     });
     materials.push({
       id: `mat-${matIdx++}`,
       category: 'Equipamento',
-      description: `HD Surveillance / Enterprise ${storage.diskCapacityTB} TB`,
+      description: `HD Surveillance / Enterprise ${storage.diskCapacityTB} TB${nvrCount > 1 ? ' (total entre NVRs)' : ''}`,
       unit: 'un',
       quantity: recommendedDiskCount,
-      specNote: `Útil após ${storage.raidLevel}: ${usableCapacityTB.toFixed(1)} TB`,
+      specNote: `${formatDiskAllocation(recommendedDiskCount, storage.diskCapacityTB, nvrCount)} · Útil ${storage.raidLevel}: ${formatNumberBR(usableCapacityTB, 1)} TB`,
     });
   }
   if (individualPowerCameras > 0) {
@@ -771,7 +849,7 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       description: `Cabo de Rede ${cabling.category} ${cabling.shielding} (${cabling.environment}) — Caixa 305 m`,
       unit: 'cx',
       quantity: boxes305m,
-      specNote: `Total estimado c/ sobras: ${Math.ceil(totalWithSlackM)} m`,
+      specNote: `Total estimado c/ sobras: ${formatIntBR(totalWithSlackRoundedM)} m`,
     });
   }
   if (rj45Connectors > 0) {
@@ -834,58 +912,58 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
     {
       module: 'PoE',
       label: 'Potência Nominal PD',
-      formula: `Σ (Qtd × W_câmera) = ${groupMetrics.filter((m) => m.isPoE).map((m) => `${m.group.quantity}×${m.group.powerWatts}W`).join(' + ') || '0'}`,
-      result: `${totalPdNominalW.toFixed(1)} W`,
+      formula: `Σ (Qtd × W_câmera) = ${groupMetrics.filter((m) => m.isPoE).map((m) => `${m.group.quantity}×${formatNumberBR(m.group.powerWatts, 1)}W`).join(' + ') || '0'}`,
+      result: `${formatNumberBR(totalPdNominalW, 1)} W`,
       assumption: 'Somente câmeras alimentadas via PoE/PoE+.',
     },
     {
       module: 'PoE',
       label: 'Potência na Porta (PSE) com Perdas',
-      formula: `${totalPdNominalW.toFixed(1)} ÷ (1 - ${network.cableLossPercent}%)`,
-      result: `${totalPseBeforeMarginW.toFixed(1)} W`,
-      assumption: `Perda estimada no cabo de ${network.cableLossPercent}% (referência pior caso 100 m).`,
+      formula: `${formatNumberBR(totalPdNominalW, 1)} ÷ (1 - ${formatNumberBR(network.cableLossPercent, 0)}%)`,
+      result: `${formatNumberBR(totalPseBeforeMarginW, 1)} W`,
+      assumption: `Perda estimada no cabo de ${formatNumberBR(network.cableLossPercent, 0)}% (referência pior caso 100 m).`,
     },
     {
       module: 'PoE',
       label: 'Orçamento PoE Recomendado',
-      formula: `${totalPseBeforeMarginW.toFixed(1)} × (1 + ${network.poeMarginPercent}%) × (1 + ${network.growthMarginPercent}%)`,
-      result: `${requiredBudgetWithMarginsW.toFixed(1)} W`,
-      assumption: `Margem técnica (${network.poeMarginPercent}%) + crescimento (${network.growthMarginPercent}%).`,
+      formula: `${formatNumberBR(totalPseBeforeMarginW, 1)} × (1 + ${formatNumberBR(network.poeMarginPercent, 0)}%) × (1 + ${formatNumberBR(network.growthMarginPercent, 0)}%)`,
+      result: `${formatNumberBR(requiredBudgetWithMarginsW, 1)} W`,
+      assumption: `Margem técnica (${formatNumberBR(network.poeMarginPercent, 0)}%) + crescimento (${formatNumberBR(network.growthMarginPercent, 0)}%). Mesma fórmula aplicada aos cards de switches.`,
     },
     {
       module: 'Cabeamento',
       label: 'Metragem Total com Sobras',
-      formula: `(${totalPermanentCableM.toFixed(1)} m + ${totalPoints} × ${termPerLinkM} m) × (1 + ${cabling.slackPercent}%)`,
-      result: `${totalWithSlackM.toFixed(1)} m (${boxes305m} cx)`,
-      assumption: `Limite permanente 90 m · canal 100 m · fonte: ${distanceSource === 'smart_plan' ? 'Planta Smart Plan' : distanceSource === 'custom' ? 'Distâncias individuais' : 'Média informada'}.`,
+      formula: `(${formatNumberBR(totalPermanentCableM, 1)} m + ${totalPoints} × ${formatNumberBR(termPerLinkM, 1)} m) × (1 + ${formatNumberBR(cabling.slackPercent, 0)}%)`,
+      result: `${formatIntBR(totalWithSlackRoundedM)} m (${boxes305m} cx)`,
+      assumption: `Arredondado p/ cima em metros inteiros · limite permanente 90 m · canal 100 m · fonte: ${distanceSource === 'smart_plan' ? 'Planta Smart Plan' : distanceSource === 'custom' ? 'Distâncias individuais' : 'Média informada'}.`,
     },
     {
       module: 'Rede',
       label: 'Tráfego Total Estimado',
-      formula: `${rawVideoTrafficMbps.toFixed(1)} Mbps × (1 + ${network.growthMarginPercent}%) × (1 + ${network.trafficOverheadPercent}%)`,
-      result: `${totalEstimatedTrafficMbps.toFixed(1)} Mbps`,
+      formula: `${formatNumberBR(rawVideoTrafficMbps, 1)} Mbps × (1 + ${formatNumberBR(network.growthMarginPercent, 0)}%) × (1 + ${formatNumberBR(network.trafficOverheadPercent, 0)}%)`,
+      result: `${formatNumberBR(totalEstimatedTrafficMbps, 1)} Mbps`,
       assumption: 'Inclui margem de crescimento e overhead de protocolo/picos I-frame.',
     },
     {
       module: 'Armazenamento',
       label: 'Consumo Diário de Gravação',
-      formula: `(${rawVideoTrafficMbps.toFixed(1)} Mbps × 86.400 s × ${(dutyCycle * 100).toFixed(0)}%) ÷ 8.000.000`,
-      result: `${dailyStorageTB.toFixed(3)} TB/dia (${dailyStorageGB.toFixed(1)} GB/dia)`,
-      assumption: `Base decimal SI (1 TB = 1000 GB) · Modo: ${storage.recordingMode}.`,
+      formula: `(${formatNumberBR(rawVideoTrafficMbps, 1)} Mbps × 86.400 s × ${formatNumberBR(dutyCycle * 100, 0)}%) ÷ 8.000.000`,
+      result: `${formatNumberBR(dailyStorageTB, 3)} TB/dia (${formatNumberBR(dailyStorageGB, 1)} GB/dia)`,
+      assumption: `Base decimal SI (1 TB = 1.000 GB) · Modo: ${storage.recordingMode}.`,
     },
     {
       module: 'Armazenamento',
       label: 'Capacidade Líquida de Retenção',
-      formula: `(${dailyStorageTB.toFixed(3)} × ${storage.retentionDays}d × (1 + ${storage.storageMarginPercent}%)) ÷ (1 - ${storage.filesystemOverheadPercent}%)`,
-      result: `${requiredNetStorageTB.toFixed(2)} TB`,
-      assumption: `Inclui reserva operacional e overhead de sistema de arquivos.`,
+      formula: `(${formatNumberBR(dailyStorageTB, 3)} × ${storage.retentionDays}d × (1 + ${formatNumberBR(storage.storageMarginPercent, 0)}%)) ÷ (1 - ${formatNumberBR(storage.filesystemOverheadPercent, 0)}%)`,
+      result: `${formatNumberBR(requiredNetStorageTB, 2)} TB`,
+      assumption: 'Inclui reserva operacional e overhead de sistema de arquivos.',
     },
     {
       module: 'Armazenamento',
       label: `Capacidade Útil (${storage.raidLevel})`,
-      formula: `${recommendedDiskCount} × ${storage.diskCapacityTB} TB com redundância ${storage.raidLevel}`,
-      result: `${usableCapacityTB.toFixed(2)} TB úteis`,
-      assumption: `Cobre aproximadamente ${retentionEstimateWithRecommendedDisksDays.toFixed(0)} dias com margens.`,
+      formula: `${formatDiskAllocation(recommendedDiskCount, storage.diskCapacityTB, nvrCount)} com redundância ${storage.raidLevel}`,
+      result: `${formatNumberBR(usableCapacityTB, 2)} TB úteis`,
+      assumption: `Alvo: ${storage.retentionDays} dias · Estimativa real c/ margens: ~${formatNumberBR(retentionEstimateWithRecommendedDisksDays, 0)} dias.`,
     },
   ];
 
@@ -907,6 +985,7 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       maxDistanceM,
       totalPermanentCableM,
       totalWithSlackM,
+      totalWithSlackRoundedM,
       boxes305m,
       rj45Connectors,
       keystoneJacks,

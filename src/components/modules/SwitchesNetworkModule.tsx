@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react';
 import type { ProjectCalculations } from '../../engine/calculations';
 import { makeId } from '../../engine/defaults';
+import { formatIntBR, formatNumberBR } from '../../lib/formatters';
 import type {
   EquipmentCatalogItem,
   NetworkConfig,
@@ -100,30 +101,30 @@ export function SwitchesNetworkModule({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <KpiCard
           label="Câmeras Alocadas"
-          value={`${calc.switches.totalAssignedCameras} / ${calc.cameras.totalCameras}`}
+          value={`${formatIntBR(calc.switches.totalAssignedCameras)} / ${formatIntBR(calc.cameras.totalCameras)}`}
           sublabel={
             calc.switches.unassignedCameras > 0
-              ? `${calc.switches.unassignedCameras} pendente(s)`
-              : 'Distribuição completa'
+              ? `${formatIntBR(calc.switches.unassignedCameras)} pendente(s)`
+              : `Distribuição completa · ${formatIntBR(calc.switches.totalSwitchUnits)} sw`
           }
           tone={calc.switches.unassignedCameras > 0 ? 'warning' : 'ok'}
         />
         <KpiCard
           label="Orçamento PoE Instalado"
-          value={`${calc.switches.totalInstalledPoEBudgetW} W`}
-          sublabel={`Necessário: ${calc.poe.requiredBudgetWithMarginsW.toFixed(0)} W`}
-          tone={calc.poe.poeBalanceW >= 0 ? 'ok' : 'critical'}
+          value={`${formatIntBR(calc.switches.totalInstalledPoEBudgetW)} W`}
+          sublabel={`Requerido: ${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 0)} W (${formatNumberBR(calc.poe.poeUtilizationPct, 0)}% c/ margens)`}
+          tone={calc.poe.poeBalanceW < 0 ? 'critical' : calc.poe.poeUtilizationPct > 85 ? 'warning' : 'ok'}
         />
         <KpiCard
           label="Tráfego Agregado Total"
-          value={`${calc.network.totalAggregatedMbps.toFixed(0)} Mbps`}
-          sublabel={`Vídeo: ${calc.network.totalEstimatedTrafficMbps.toFixed(0)} + Estações: ${calc.network.monitoringTrafficMbps.toFixed(0)} Mbps`}
+          value={`${formatNumberBR(calc.network.totalAggregatedMbps, 0)} Mbps`}
+          sublabel={`Vídeo: ${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)} + Est.: ${formatNumberBR(calc.network.monitoringTrafficMbps, 0)} Mbps`}
           tone="tech"
         />
         <KpiCard
           label="Uso do Uplink Principal"
-          value={`${calc.network.uplinkUtilizationPct.toFixed(0)}%`}
-          sublabel={`Enlace: ${calc.network.uplinkCapacityMbps} Mbps`}
+          value={`${formatNumberBR(calc.network.uplinkUtilizationPct, 0)}%`}
+          sublabel={`${formatNumberBR(calc.network.totalAggregatedMbps, 0)} / ${formatIntBR(calc.network.uplinkCapacityMbps)} Mbps`}
           tone={
             calc.network.uplinkUtilizationPct > 90
               ? 'critical'
@@ -137,64 +138,74 @@ export function SwitchesNetworkModule({
       {/* Network Global Parameters */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 mb-6">
         <h3 className="font-display text-sm font-bold text-[#0B1B34] mb-4">Parâmetros Globais de Tráfego e Backbone</h3>
-        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3.5 items-end">
-          <Field label="Overhead Rede (%)">
-            <input
-              type="number"
-              min={0}
-              max={60}
-              className={`${inputCls} font-mono tabular-nums`}
-              value={network.trafficOverheadPercent}
-              onChange={(e) => onChangeNetwork({ trafficOverheadPercent: Math.max(0, Number(e.target.value) || 0) })}
-            />
-          </Field>
-          <Field label="Velocidade Uplink">
-            <select
-              className={`${inputCls} font-mono tabular-nums`}
-              value={network.uplinkSpeedMbps}
-              onChange={(e) => onChangeNetwork({ uplinkSpeedMbps: Number(e.target.value) || 1000 })}
-            >
-              <option value={1000}>1 Gbps (Gigabit / SFP)</option>
-              <option value={2500}>2.5 Gbps</option>
-              <option value={10000}>10 Gbps (SFP+ Fibra)</option>
-            </select>
-          </Field>
-          <Field label="Estações Monit.">
-            <input
-              type="number"
-              min={0}
-              className={`${inputCls} font-mono tabular-nums`}
-              value={network.monitoringStations}
-              onChange={(e) => onChangeNetwork({ monitoringStations: Math.max(0, Number(e.target.value) || 0) })}
-            />
-          </Field>
-          <Field label="Streams / Estação">
-            <input
-              type="number"
-              min={0}
-              className={`${inputCls} font-mono tabular-nums`}
-              value={network.streamsPerStation}
-              onChange={(e) => onChangeNetwork({ streamsPerStation: Math.max(0, Number(e.target.value) || 0) })}
-            />
-          </Field>
-          <label className="inline-flex items-center gap-2 text-sm text-slate-700 pb-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={network.vlanSegmented}
-              onChange={(e) => onChangeNetwork({ vlanSegmented: e.target.checked })}
-              className="rounded border-slate-300 text-[#0284C7]"
-            />
-            VLAN CFTV
-          </label>
-          <label className="inline-flex items-center gap-2 text-sm text-slate-700 pb-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={network.firewallPresent}
-              onChange={(e) => onChangeNetwork({ firewallPresent: e.target.checked })}
-              className="rounded border-slate-300 text-[#0284C7]"
-            />
-            Firewall
-          </label>
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-12 gap-3.5 items-end">
+          <div className="lg:col-span-2">
+            <Field label="Overhead Rede (%)">
+              <input
+                type="number"
+                min={0}
+                max={60}
+                className={`${inputCls} font-mono tabular-nums`}
+                value={network.trafficOverheadPercent}
+                onChange={(e) => onChangeNetwork({ trafficOverheadPercent: Math.max(0, Number(e.target.value) || 0) })}
+              />
+            </Field>
+          </div>
+          <div className="col-span-2 lg:col-span-3">
+            <Field label="Velocidade Uplink">
+              <select
+                className={`${inputCls} font-mono tabular-nums`}
+                value={network.uplinkSpeedMbps}
+                onChange={(e) => onChangeNetwork({ uplinkSpeedMbps: Number(e.target.value) || 1000 })}
+              >
+                <option value={1000}>1 Gbps (Gigabit / SFP)</option>
+                <option value={2500}>2,5 Gbps</option>
+                <option value={10000}>10 Gbps (SFP+ Fibra)</option>
+              </select>
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Estações Monit.">
+              <input
+                type="number"
+                min={0}
+                className={`${inputCls} font-mono tabular-nums`}
+                value={network.monitoringStations}
+                onChange={(e) => onChangeNetwork({ monitoringStations: Math.max(0, Number(e.target.value) || 0) })}
+              />
+            </Field>
+          </div>
+          <div className="lg:col-span-2">
+            <Field label="Streams / Estação">
+              <input
+                type="number"
+                min={0}
+                className={`${inputCls} font-mono tabular-nums`}
+                value={network.streamsPerStation}
+                onChange={(e) => onChangeNetwork({ streamsPerStation: Math.max(0, Number(e.target.value) || 0) })}
+              />
+            </Field>
+          </div>
+          <div className="col-span-2 lg:col-span-3 flex items-center gap-5 pb-2.5 whitespace-nowrap">
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={network.vlanSegmented}
+                onChange={(e) => onChangeNetwork({ vlanSegmented: e.target.checked })}
+                className="rounded border-slate-300 text-[#0284C7]"
+              />
+              VLAN CFTV
+            </label>
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={network.firewallPresent}
+                onChange={(e) => onChangeNetwork({ firewallPresent: e.target.checked })}
+                className="rounded border-slate-300 text-[#0284C7]"
+              />
+              Firewall
+            </label>
+          </div>
         </div>
       </div>
 
@@ -230,17 +241,26 @@ export function SwitchesNetworkModule({
                     />
                     <StatusIndicator
                       severity={overall}
-                      label={overall === 'critical' ? 'Subdimensionado' : overall === 'warning' ? 'No limite' : 'Adequado'}
+                      label={overall === 'critical' ? 'Subdimensionado' : overall === 'warning' ? 'Atenção' : 'Adequado'}
                     />
                   </div>
-                  <div className="flex items-center gap-4 text-xs font-mono tabular-nums text-slate-600 flex-wrap">
+                  <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-600 flex-wrap">
                     <span>{ev.unitCount} un</span>
                     <span>·</span>
                     <span>Portas: {ev.assignedCameras}/{ev.totalPortsForLine}</span>
                     <span>·</span>
-                    <span>PoE: {ev.estimatedPoELoadW.toFixed(0)}/{ev.totalPoEBudgetForLine} W ({ev.poeUtilizationPct.toFixed(0)}%)</span>
+                    <span>
+                      PoE: {formatNumberBR(ev.estimatedPoELoadW, 0)}/{formatIntBR(ev.totalPoEBudgetForLine)} W ({formatNumberBR(ev.poeUtilizationPct, 0)}%)
+                    </span>
                     <span>·</span>
-                    <span>Uplink: {ev.uplinkUtilizationPct.toFixed(0)}%</span>
+                    <span>
+                      Uplink: {formatNumberBR(ev.uplinkUtilizationPct, 0)}% ({formatNumberBR(ev.trafficMbps, 0)}/{formatIntBR(ev.uplinkCapacityMbps)} Mbps)
+                    </span>
+                    {ev.physicalPortSpeedMbps !== ev.uplinkCapacityMbps ? (
+                      <span className="text-[11px] text-slate-400">
+                        (porta {formatNumberBR(ev.physicalPortSpeedMbps / 1000, ev.physicalPortSpeedMbps % 1000 === 0 ? 0 : 1)}G)
+                      </span>
+                    ) : null}
                     <button
                       onClick={() => removeSwitch(s.id)}
                       className="text-red-600 hover:text-red-800 p-1 cursor-pointer"
@@ -251,25 +271,38 @@ export function SwitchesNetworkModule({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
-                  <Field label="Quantidade">
-                    <input
-                      type="number"
-                      min={1}
-                      className={`${inputCls} font-mono tabular-nums`}
-                      value={s.quantity ?? 1}
-                      onChange={(e) => updateSwitch(s.id, { quantity: Math.max(1, Math.round(Number(e.target.value) || 1)) })}
-                    />
-                  </Field>
-                  <Field label="Fabricante">
-                    <input className={inputCls} value={s.brand} onChange={(e) => updateSwitch(s.id, { brand: e.target.value })} />
-                  </Field>
-                  <Field label="Modelo">
-                    <input className={inputCls} value={s.model} onChange={(e) => updateSwitch(s.id, { model: e.target.value })} />
-                  </Field>
-                  <Field label="Local / Rack">
-                    <input className={inputCls} value={s.location} onChange={(e) => updateSwitch(s.id, { location: e.target.value })} />
-                  </Field>
+                {/* Row 1: Identification with comfortable widths */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 mb-3">
+                  <div className="lg:col-span-2">
+                    <Field label="Quantidade">
+                      <input
+                        type="number"
+                        min={1}
+                        className={`${inputCls} font-mono tabular-nums`}
+                        value={s.quantity ?? 1}
+                        onChange={(e) => updateSwitch(s.id, { quantity: Math.max(1, Math.round(Number(e.target.value) || 1)) })}
+                      />
+                    </Field>
+                  </div>
+                  <div className="lg:col-span-3">
+                    <Field label="Fabricante">
+                      <input className={inputCls} value={s.brand} onChange={(e) => updateSwitch(s.id, { brand: e.target.value })} />
+                    </Field>
+                  </div>
+                  <div className="lg:col-span-4">
+                    <Field label="Modelo">
+                      <input className={inputCls} value={s.model} onChange={(e) => updateSwitch(s.id, { model: e.target.value })} />
+                    </Field>
+                  </div>
+                  <div className="lg:col-span-3">
+                    <Field label="Local / Rack">
+                      <input className={inputCls} value={s.location} onChange={(e) => updateSwitch(s.id, { location: e.target.value })} />
+                    </Field>
+                  </div>
+                </div>
+
+                {/* Row 2: Technical specs */}
+                <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-3 mb-3">
                   <Field label="Câmeras Alocadas">
                     <input
                       type="number"
@@ -354,22 +387,22 @@ export function SwitchesNetworkModule({
                       onChange={(e) => updateSwitch(s.id, { switchingCapacityGbps: Math.max(0, Number(e.target.value) || 0) })}
                     />
                   </Field>
-                  <div className="flex flex-col justify-end gap-1 pb-1 text-xs text-slate-700">
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input type="checkbox" checked={s.managed} onChange={(e) => updateSwitch(s.id, { managed: e.target.checked })} />
-                      Gerenciável
-                    </label>
-                    <div className="flex gap-3">
-                      <label className="inline-flex items-center gap-1 cursor-pointer">
-                        <input type="checkbox" checked={s.vlanSupport} onChange={(e) => updateSwitch(s.id, { vlanSupport: e.target.checked })} />
-                        VLAN
-                      </label>
-                      <label className="inline-flex items-center gap-1 cursor-pointer">
-                        <input type="checkbox" checked={s.qosSupport} onChange={(e) => updateSwitch(s.id, { qosSupport: e.target.checked })} />
-                        QoS
-                      </label>
-                    </div>
-                  </div>
+                </div>
+
+                {/* Row 3: Feature flags aligned on a single horizontal line */}
+                <div className="flex flex-wrap items-center gap-6 pt-3 border-t border-slate-100 text-xs font-medium text-slate-700">
+                  <label className="inline-flex items-center gap-2 cursor-pointer whitespace-nowrap">
+                    <input type="checkbox" className="rounded border-slate-300 text-[#0284C7]" checked={s.managed} onChange={(e) => updateSwitch(s.id, { managed: e.target.checked })} />
+                    Gerenciável
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer whitespace-nowrap">
+                    <input type="checkbox" className="rounded border-slate-300 text-[#0284C7]" checked={s.vlanSupport} onChange={(e) => updateSwitch(s.id, { vlanSupport: e.target.checked })} />
+                    VLAN
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer whitespace-nowrap">
+                    <input type="checkbox" className="rounded border-slate-300 text-[#0284C7]" checked={s.qosSupport} onChange={(e) => updateSwitch(s.id, { qosSupport: e.target.checked })} />
+                    QoS
+                  </label>
                 </div>
               </div>
             );

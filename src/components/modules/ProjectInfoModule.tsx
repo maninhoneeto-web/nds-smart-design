@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Copy, Download, Plus, Upload } from 'lucide-react';
+import { Copy, Download, Plus, RefreshCw, Upload } from 'lucide-react';
 import type {
   ClientRecord,
   InstallationType,
@@ -29,6 +29,7 @@ export function ProjectInfoModule({
   project,
   clients,
   onChange,
+  onSyncClient,
   onNewProject,
   onDuplicateProject,
   onExportBackup,
@@ -37,6 +38,7 @@ export function ProjectInfoModule({
   project: ProjectRecord;
   clients: ClientRecord[];
   onChange: (patch: Partial<ProjectRecord>) => void;
+  onSyncClient: () => void;
   onNewProject: () => void;
   onDuplicateProject: () => void;
   onExportBackup: () => void;
@@ -121,11 +123,11 @@ export function ProjectInfoModule({
             </select>
           </Field>
 
-          {clients.length > 0 ? (
-            <div className="lg:col-span-3">
+          <div className="lg:col-span-3 flex flex-col sm:flex-row sm:items-end gap-3">
+            <div className="flex-1">
               <Field
                 label="Selecionar Cliente Cadastrado (Opcional)"
-                hint="Preencha automaticamente a partir do banco de clientes."
+                hint="Ao salvar o projeto, o cliente/empresa informado abaixo é sincronizado automaticamente em Banco de Dados → Clientes."
               >
                 <select
                   className={inputCls}
@@ -141,7 +143,16 @@ export function ProjectInfoModule({
                 </select>
               </Field>
             </div>
-          ) : null}
+            <button
+              type="button"
+              className={`${btnSecondaryCls} shrink-0 mb-0.5`}
+              onClick={onSyncClient}
+              title="Criar ou atualizar imediatamente na aba Clientes do Banco de Dados"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Sincronizar Cliente
+            </button>
+          </div>
 
           <Field label="Nome do Cliente">
             <input

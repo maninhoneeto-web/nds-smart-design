@@ -659,17 +659,17 @@ export function SmartPlanModule({
   return (
     <div className="space-y-4">
       {/* Top 4-step workflow bar */}
-      <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        <div className="flex items-center gap-4 text-xs overflow-x-auto whitespace-nowrap">
-          <span className="font-display text-sm font-bold text-[#0B1B34]">NDS Smart Plan</span>
-          <span className="text-slate-300">|</span>
-          <span className="text-slate-600"><strong className="text-[#0284C7]">1.</strong> Planta e Escala</span>
+      <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+          <span className="font-display text-sm font-bold text-[#0B1B34] mr-1">NDS Smart Plan</span>
+          <span className="text-slate-300 hidden sm:inline">|</span>
+          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">1.</strong> Planta e Escala</span>
           <span className="text-slate-300">→</span>
-          <span className="text-slate-600"><strong className="text-[#0284C7]">2.</strong> Posicionar</span>
+          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">2.</strong> Posicionar</span>
           <span className="text-slate-300">→</span>
-          <span className="text-slate-600"><strong className="text-[#0284C7]">3.</strong> Cabear</span>
+          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">3.</strong> Cabear</span>
           <span className="text-slate-300">→</span>
-          <span className="text-slate-600"><strong className="text-[#0284C7]">4.</strong> Exportar A4/A3</span>
+          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">4.</strong> Exportar A4/A3</span>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <input
@@ -931,7 +931,14 @@ export function SmartPlanModule({
                               strokeWidth={isSel ? 4 : 3}
                             />
                             {fp.layers.labels && w.label ? (
-                              <text x={x + 12} y={y + 22} fontSize="12" fontWeight="600" fill="#475569" fontFamily="Public Sans, sans-serif">
+                              <text
+                                x={Math.max(18, x + 22)}
+                                y={Math.max(26, y + 26)}
+                                fontSize="12"
+                                fontWeight="600"
+                                fill="#475569"
+                                fontFamily="Public Sans, sans-serif"
+                              >
                                 {w.label}
                               </text>
                             ) : null}

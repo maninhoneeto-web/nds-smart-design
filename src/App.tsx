@@ -28,7 +28,7 @@ import {
   REFERENCE_EQUIPMENT_CATALOG,
 } from './engine/defaults';
 import { auth, googleProvider, testConnection } from './lib/firebase';
-import { exportTechnicalReportPdf } from './lib/pdfExport';
+import { exportCommercialProposalPdf, exportTechnicalReportPdf } from './lib/pdfExport';
 import { exportFullProjectBundle, importFullProjectBundle } from './lib/projectBackup';
 import {
   listClients,
@@ -106,6 +106,7 @@ function WorkspaceShell() {
   const [dirty, setDirty] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfWarningTarget, setPdfWarningTarget] = useState<'technical' | 'commercial' | null>(null);
 
   const topologySvgRef = useRef<SVGSVGElement | null>(null);
   const offscreenTopoRef = useRef<SVGSVGElement | null>(null);
@@ -186,13 +187,89 @@ function WorkspaceShell() {
 
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
 
+  const syncClientFromProject = useCallback(
+    async (proj: ProjectRecord, notifyOnResult = false): Promise<string | null> => {
+      const name = proj.clientName.trim();
+      const company = proj.companyName.trim();
+      const address = proj.address.trim();
+      if (!name && !company) {
+        if (notifyOnResult) notify('Preencha o nome do cliente ou da empresa antes de sincronizar.');
+        return null;
+      }
+
+      const uid = user?.uid ?? null;
+      const now = new Date().toISOString();
+      const norm = (s: string) => s.trim().toLowerCase();
+
+      const existing =
+        (proj.clientId ? clients.find((c) => c.id === proj.clientId) : undefined) ||
+        clients.find(
+          (c) => norm(c.name) === norm(name || company) && norm(c.company) === norm(company)
+        );
+
+      if (existing) {
+        const changed =
+          existing.name !== (name || company) ||
+          existing.company !== company ||
+          (address && existing.address !== address);
+        if (changed) {
+          const updated: ClientRecord = {
+            ...existing,
+            name: name || existing.name,
+            company,
+            address: address || existing.address,
+            updatedAtIso: now,
+          };
+          const savedClient = await saveClient(uid, updated, false);
+          setClients((prev) => prev.map((c) => (c.id === savedClient.id ? savedClient : c)));
+          if (notifyOnResult) notify('Cliente atualizado na aba Clientes do Banco de Dados.');
+        } else if (notifyOnResult) {
+          notify('Cliente já está sincronizado com o Banco de Dados.');
+        }
+        return existing.id;
+      }
+
+      const created: ClientRecord = {
+        id: makeId('cli'),
+        ownerId: uid || 'local',
+        name: name || company,
+        company,
+        email: '',
+        phone: '',
+        address,
+        notes: `Criado automaticamente a partir do projeto "${proj.projectTitle}".`,
+        createdAtIso: now,
+        updatedAtIso: now,
+      };
+      const savedClient = await saveClient(uid, created, true);
+      setClients((prev) => [savedClient, ...prev]);
+      if (notifyOnResult) notify('Novo cliente salvo na aba Clientes do Banco de Dados.');
+      return savedClient.id;
+    },
+    [clients, notify, user?.uid]
+  );
+
   const persistCurrentProject = useCallback(
     async (proj: ProjectRecord, silent = false) => {
       setSaving(true);
       try {
         const uid = user?.uid ?? null;
-        const exists = projects.some((p) => p.id === proj.id);
-        const saved = await saveProject(uid, proj, !exists);
+        let projectToSave = proj;
+        if (!silent && (proj.clientName.trim() || proj.companyName.trim())) {
+          try {
+            const syncedClientId = await syncClientFromProject(proj, false);
+            if (syncedClientId && syncedClientId !== proj.clientId) {
+              projectToSave = { ...proj, clientId: syncedClientId };
+              setActiveProject((prev) =>
+                prev.id === proj.id ? { ...prev, clientId: syncedClientId } : prev
+              );
+            }
+          } catch (clientErr) {
+            console.warn('Falha ao sincronizar cliente:', clientErr);
+          }
+        }
+        const exists = projects.some((p) => p.id === projectToSave.id);
+        const saved = await saveProject(uid, projectToSave, !exists);
         setProjects((prev) => {
           const idx = prev.findIndex((p) => p.id === saved.id);
           return idx >= 0 ? prev.map((p, i) => (i === idx ? saved : p)) : [saved, ...prev];
@@ -203,8 +280,8 @@ function WorkspaceShell() {
         if (!silent) {
           notify(
             uid
-              ? `Projeto completo salvo na nuvem às ${hora} (câmeras, cabeamento, switches, NVR, planta e comercial).`
-              : `Projeto completo salvo neste navegador às ${hora} (câmeras, cabeamento, switches, NVR, planta e comercial).`
+              ? `Projeto completo salvo na nuvem às ${hora} (câmeras, cabeamento, switches, NVR, planta, comercial e cliente).`
+              : `Projeto completo salvo neste navegador às ${hora} (câmeras, cabeamento, switches, NVR, planta, comercial e cliente).`
           );
         }
       } catch (err) {
@@ -214,7 +291,7 @@ function WorkspaceShell() {
         setSaving(false);
       }
     },
-    [notify, projects, user?.uid]
+    [notify, projects, syncClientFromProject, user?.uid]
   );
 
   const handleExportBackup = useCallback(async () => {
@@ -366,7 +443,15 @@ function WorkspaceShell() {
     notify('Proposta registrada no histórico.');
   };
 
-  const handleExportPdf = async () => {
+  const missingPdfFields = useMemo(() => {
+    const missing: string[] = [];
+    if (!activeProject.clientName.trim()) missing.push('Cliente');
+    if (!activeProject.companyName.trim()) missing.push('Empresa');
+    if (!activeProject.address.trim()) missing.push('Endereço');
+    return missing;
+  }, [activeProject.address, activeProject.clientName, activeProject.companyName]);
+
+  const runExportTechnicalPdf = async () => {
     setExportingPdf(true);
     try {
       const targetSvg = topologySvgRef.current || offscreenTopoRef.current;
@@ -378,6 +463,32 @@ function WorkspaceShell() {
     } finally {
       setExportingPdf(false);
     }
+  };
+
+  const runExportCommercialPdf = () => {
+    try {
+      exportCommercialProposalPdf(activeProject, calc);
+      notify('Proposta comercial PDF exportada.');
+    } catch (err) {
+      console.error(err);
+      notify('Erro ao gerar a proposta comercial.');
+    }
+  };
+
+  const handleExportPdf = () => {
+    if (missingPdfFields.length > 0) {
+      setPdfWarningTarget('technical');
+      return;
+    }
+    void runExportTechnicalPdf();
+  };
+
+  const handleRequestCommercialPdf = () => {
+    if (missingPdfFields.length > 0) {
+      setPdfWarningTarget('commercial');
+      return;
+    }
+    runExportCommercialPdf();
   };
 
   const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Visão Geral';
@@ -568,6 +679,12 @@ function WorkspaceShell() {
                   project={activeProject}
                   clients={clients}
                   onChange={(patch) => updateActiveProject((p) => ({ ...p, ...patch }))}
+                  onSyncClient={async () => {
+                    const id = await syncClientFromProject(activeProject, true);
+                    if (id && id !== activeProject.clientId) {
+                      updateActiveProject((p) => ({ ...p, clientId: id }));
+                    }
+                  }}
                   onNewProject={handleNewProject}
                   onDuplicateProject={() => handleDuplicateProject(activeProject)}
                   onExportBackup={handleExportBackup}
@@ -639,6 +756,7 @@ function WorkspaceShell() {
                   calc={calc}
                   onChangeCommercial={(next) => updateActiveProject((p) => ({ ...p, commercial: next }))}
                   onSaveProposalHistory={handleSaveProposalHistory}
+                  onExportProposalPdf={handleRequestCommercialPdf}
                 />
               )}
               {activeTab === 'database' && (
@@ -660,8 +778,11 @@ function WorkspaceShell() {
                   onExportBackup={handleExportBackup}
                   onImportBackup={handleImportBackup}
                   onSaveClient={async (c) => {
-                    const saved = await saveClient(user?.uid ?? null, c, true);
-                    setClients((prev) => [...prev, saved]);
+                    const isNew = !clients.some((x) => x.id === c.id);
+                    const saved = await saveClient(user?.uid ?? null, c, isNew);
+                    setClients((prev) =>
+                      isNew ? [saved, ...prev] : prev.map((x) => (x.id === saved.id ? saved : x))
+                    );
                     notify('Cliente salvo.');
                   }}
                   onDeleteClient={async (id) => {
@@ -690,6 +811,51 @@ function WorkspaceShell() {
           <span>NDS SMART DESIGN · NDS CFTV Digital</span>
           <span>Inteligência que dimensiona. Engenharia que protege.</span>
         </footer>
+
+        {/* In-app warning modal before exporting PDF with incomplete client/address */}
+        {pdfWarningTarget ? (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 no-print">
+            <div className="w-full max-w-md rounded-lg bg-white border border-slate-200 shadow-xl p-6 space-y-4">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0B1B34]">
+                  Dados cadastrais incompletos para o PDF
+                </h3>
+                <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
+                  Os seguintes campos estão vazios e aparecerão como <strong className="font-mono">—</strong> no documento:{' '}
+                  <strong className="text-[#0B1B34]">{missingPdfFields.join(', ')}</strong>.
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                <button
+                  className={btnSecondaryCls}
+                  onClick={() => setPdfWarningTarget(null)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  className={btnSecondaryCls}
+                  onClick={() => {
+                    setPdfWarningTarget(null);
+                    setActiveTab('project');
+                  }}
+                >
+                  Preencher agora
+                </button>
+                <button
+                  className={btnPrimaryCls}
+                  onClick={() => {
+                    const target = pdfWarningTarget;
+                    setPdfWarningTarget(null);
+                    if (target === 'technical') void runExportTechnicalPdf();
+                    else runExportCommercialPdf();
+                  }}
+                >
+                  Exportar mesmo assim
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         {/* Offscreen Topology SVG so PDF export always embeds the vector diagram from any tab */}
         <div className="fixed -left-[9999px] top-0 w-[1120px] pointer-events-none opacity-0" aria-hidden="true">
