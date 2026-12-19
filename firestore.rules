@@ -1,0 +1,183 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'company', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'company', 'email', 'phone', 'address', 'notes', 'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.company is string && data.company.size() <= 160
+        && isValidOptString(data, 'email', 180)
+        && isValidOptString(data, 'phone', 60)
+        && isValidOptString(data, 'address', 280)
+        && isValidOptString(data, 'notes', 1200)
+        && isValidOptString(data, 'createdAtIso', 40)
+        && isValidOptString(data, 'updatedAtIso', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'projectTitle', 'installationType', 'status', 'cameraGroups', 'cabling', 'switches', 'network', 'storage', 'floorPlan', 'commercial', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'clientId', 'clientName', 'companyName', 'address', 'technicalLead', 'projectDate', 'projectTitle', 'installationType', 'status', 'objective', 'cameraGroups', 'cabling', 'switches', 'network', 'storage', 'floorPlan', 'commercial', 'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId == request.auth.uid
+        && data.projectTitle is string && data.projectTitle.size() >= 1 && data.projectTitle.size() <= 180
+        && isValidOptString(data, 'clientId', 128)
+        && isValidOptString(data, 'clientName', 160)
+        && isValidOptString(data, 'companyName', 160)
+        && isValidOptString(data, 'address', 280)
+        && isValidOptString(data, 'technicalLead', 160)
+        && isValidOptString(data, 'projectDate', 20)
+        && isValidOptString(data, 'objective', 1500)
+        && isValidOptString(data, 'createdAtIso', 40)
+        && isValidOptString(data, 'updatedAtIso', 40)
+        && data.installationType in ['Residencial', 'Comercial', 'Industrial', 'Condomínio', 'Corporativo', 'Hospitalar', 'Educacional']
+        && data.status in ['Rascunho', 'Em Análise', 'Aprovado', 'Proposta Enviada']
+        && data.cameraGroups is list && data.cameraGroups.size() <= 60
+        && data.switches is list && data.switches.size() <= 60
+        && data.cabling is map
+        && data.network is map
+        && data.storage is map
+        && data.floorPlan is map
+        && data.commercial is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEquipment(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'category', 'brand', 'model', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'category', 'brand', 'model', 'description', 'isReference', 'specs', 'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId == request.auth.uid
+        && data.category in ['camera', 'switch', 'nvr']
+        && data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 120
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 160
+        && isValidOptString(data, 'description', 600)
+        && (!('isReference' in data) || data.isReference is bool)
+        && (!('specs' in data) || data.specs is map)
+        && isValidOptString(data, 'createdAtIso', 40)
+        && isValidOptString(data, 'updatedAtIso', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProposal(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'projectId', 'projectTitle', 'planTier', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'projectId', 'clientName', 'projectTitle', 'planTier', 'equipmentSubtotal', 'servicesSubtotal', 'totalCost', 'marginPercent', 'discountPercent', 'finalPrice', 'notes', 'createdAtIso', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.projectId)
+        && data.projectTitle is string && data.projectTitle.size() >= 1 && data.projectTitle.size() <= 180
+        && isValidOptString(data, 'clientName', 160)
+        && isValidOptString(data, 'notes', 1500)
+        && isValidOptString(data, 'createdAtIso', 40)
+        && data.planTier in ['diagnostico', 'executivo', 'implantacao']
+        && (!('equipmentSubtotal' in data) || (data.equipmentSubtotal is number && data.equipmentSubtotal >= 0))
+        && (!('servicesSubtotal' in data) || (data.servicesSubtotal is number && data.servicesSubtotal >= 0))
+        && (!('totalCost' in data) || (data.totalCost is number && data.totalCost >= 0))
+        && (!('marginPercent' in data) || (data.marginPercent is number && data.marginPercent >= 0))
+        && (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100))
+        && (!('finalPrice' in data) || (data.finalPrice is number && data.finalPrice >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Clients (isolated per ownerId — PII never exposed to other users)
+    match /clients/{clientId} {
+      allow get: if isVerified() && isValidId(clientId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(clientId) && isValidClient(incoming())
+        && incoming().id == clientId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(clientId) && isValidClient(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'company', 'email', 'phone', 'address', 'notes', 'updatedAtIso', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(clientId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Projects (isolated per ownerId)
+    match /projects/{projectId} {
+      allow get: if isVerified() && isValidId(projectId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(projectId) && isValidProject(incoming())
+        && incoming().id == projectId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(projectId) && isValidProject(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['clientId', 'clientName', 'companyName', 'address', 'technicalLead', 'projectDate', 'projectTitle', 'installationType', 'status', 'objective', 'cameraGroups', 'cabling', 'switches', 'network', 'storage', 'floorPlan', 'commercial', 'updatedAtIso', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(projectId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Equipment Catalog (isolated per ownerId)
+    match /equipment/{equipmentId} {
+      allow get: if isVerified() && isValidId(equipmentId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(equipmentId) && isValidEquipment(incoming())
+        && incoming().id == equipmentId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(equipmentId) && isValidEquipment(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'brand', 'model', 'description', 'isReference', 'specs', 'updatedAtIso', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(equipmentId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Commercial Proposal History (isolated per ownerId, immutable after creation)
+    match /proposals/{proposalId} {
+      allow get: if isVerified() && isValidId(proposalId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(proposalId) && isValidProposal(incoming())
+        && incoming().id == proposalId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(proposalId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

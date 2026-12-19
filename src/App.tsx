@@ -1,0 +1,709 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  Activity,
+  Briefcase,
+  Cable,
+  Camera,
+  Database,
+  FileDown,
+  FileText,
+  HardDrive,
+  LayoutDashboard,
+  LogIn,
+  LogOut,
+  Map as MapIcon,
+  Menu,
+  Network,
+  Printer,
+  Save,
+  Share2,
+  X,
+} from 'lucide-react';
+import { calculateProject } from './engine/calculations';
+import {
+  createNewProject,
+  createSampleProject,
+  makeId,
+  REFERENCE_EQUIPMENT_CATALOG,
+} from './engine/defaults';
+import { auth, googleProvider, testConnection } from './lib/firebase';
+import { exportTechnicalReportPdf } from './lib/pdfExport';
+import { exportFullProjectBundle, importFullProjectBundle } from './lib/projectBackup';
+import {
+  listClients,
+  listEquipment,
+  listProjects,
+  listProposals,
+  removeClient,
+  removeEquipmentItem,
+  removeProject,
+  saveClient,
+  saveEquipmentItem,
+  saveProject,
+  saveProposal,
+} from './lib/repository';
+import type {
+  ClientRecord,
+  EquipmentCatalogItem,
+  ProjectRecord,
+  ProposalRecord,
+} from './types/project';
+import { AppErrorBoundary, btnPrimaryCls, btnSecondaryCls } from './components/shared/UiPrimitives';
+import { OverviewModule } from './components/modules/OverviewModule';
+import { ProjectInfoModule } from './components/modules/ProjectInfoModule';
+import { CamerasModule } from './components/modules/CamerasModule';
+import { CablingPoeModule } from './components/modules/CablingPoeModule';
+import { SwitchesNetworkModule } from './components/modules/SwitchesNetworkModule';
+import { StorageModule } from './components/modules/StorageModule';
+import { TopologyModule, TopologySvgCanvas } from './components/modules/TopologyModule';
+import { SmartPlanModule } from './components/modules/SmartPlanModule';
+import { DiagnosticsModule } from './components/modules/DiagnosticsModule';
+import { CommercialModule } from './components/modules/CommercialModule';
+import { DatabaseModule } from './components/modules/DatabaseModule';
+
+type TabId =
+  | 'overview'
+  | 'project'
+  | 'cameras'
+  | 'cabling'
+  | 'switches'
+  | 'storage'
+  | 'topology'
+  | 'smartplan'
+  | 'diagnostics'
+  | 'commercial'
+  | 'database';
+
+const NAV_ITEMS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'overview', label: 'Visão Geral', icon: LayoutDashboard },
+  { id: 'project', label: 'Projeto & Cliente', icon: FileText },
+  { id: 'cameras', label: 'Câmeras IP', icon: Camera },
+  { id: 'cabling', label: 'Cabeamento & PoE', icon: Cable },
+  { id: 'switches', label: 'Switches & Rede', icon: Network },
+  { id: 'storage', label: 'Armazenamento & NVR', icon: HardDrive },
+  { id: 'topology', label: 'Topologia', icon: Share2 },
+  { id: 'smartplan', label: 'NDS Smart Plan', icon: MapIcon },
+  { id: 'diagnostics', label: 'Diagnóstico', icon: Activity },
+  { id: 'commercial', label: 'Comercial NDS', icon: Briefcase },
+  { id: 'database', label: 'Banco de Dados', icon: Database },
+];
+
+function WorkspaceShell() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [activeTab, setActiveTab] = useState<TabId>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [projects, setProjects] = useState<ProjectRecord[]>([createSampleProject('local')]);
+  const [activeProject, setActiveProject] = useState<ProjectRecord>(() => createSampleProject('local'));
+  const [clients, setClients] = useState<ClientRecord[]>([]);
+  const [userEquipment, setUserEquipment] = useState<EquipmentCatalogItem[]>([]);
+  const [proposals, setProposals] = useState<ProposalRecord[]>([]);
+
+  const [loadingData, setLoadingData] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  const topologySvgRef = useRef<SVGSVGElement | null>(null);
+  const offscreenTopoRef = useRef<SVGSVGElement | null>(null);
+  const autosaveTimerRef = useRef<number | null>(null);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3200);
+  }, []);
+
+  // Boot Firebase connectivity check & auth listener
+  useEffect(() => {
+    testConnection();
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Load workspace records (Firestore when authenticated, localStorage otherwise)
+  useEffect(() => {
+    if (!authReady) return;
+    let alive = true;
+    setLoadingData(true);
+
+    const uid = user?.uid ?? null;
+    Promise.all([
+      listProjects(uid),
+      listClients(uid),
+      listEquipment(uid),
+      listProposals(uid),
+    ])
+      .then(([prjs, cls, eqs, props]) => {
+        if (!alive) return;
+        let resolvedProjects = prjs;
+        if (resolvedProjects.length === 0) {
+          const sample = createSampleProject(uid || 'local');
+          resolvedProjects = [sample];
+        }
+        setProjects(resolvedProjects);
+        setActiveProject(resolvedProjects[0]);
+        setClients(cls);
+        setUserEquipment(eqs);
+        setProposals(props);
+        setDirty(false);
+      })
+      .catch((err) => {
+        console.error(err);
+        if (alive) notify('Falha ao carregar registros. Verifique sua conexão.');
+      })
+      .finally(() => {
+        if (alive) setLoadingData(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [authReady, user?.uid, notify]);
+
+  // Live engineering calculation engine
+  const calc = useMemo(() => calculateProject(activeProject), [activeProject]);
+
+  // Combined reference + user equipment catalog
+  const combinedCatalog: EquipmentCatalogItem[] = useMemo(() => {
+    const refs: EquipmentCatalogItem[] = REFERENCE_EQUIPMENT_CATALOG.map((r) => ({
+      ...r,
+      ownerId: 'system',
+      createdAtIso: '',
+      updatedAtIso: '',
+    }));
+    return [...userEquipment, ...refs];
+  }, [userEquipment]);
+
+  const catalogCameras = useMemo(() => combinedCatalog.filter((c) => c.category === 'camera'), [combinedCatalog]);
+  const catalogSwitches = useMemo(() => combinedCatalog.filter((c) => c.category === 'switch'), [combinedCatalog]);
+  const catalogNvrs = useMemo(() => combinedCatalog.filter((c) => c.category === 'nvr'), [combinedCatalog]);
+
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+
+  const persistCurrentProject = useCallback(
+    async (proj: ProjectRecord, silent = false) => {
+      setSaving(true);
+      try {
+        const uid = user?.uid ?? null;
+        const exists = projects.some((p) => p.id === proj.id);
+        const saved = await saveProject(uid, proj, !exists);
+        setProjects((prev) => {
+          const idx = prev.findIndex((p) => p.id === saved.id);
+          return idx >= 0 ? prev.map((p, i) => (i === idx ? saved : p)) : [saved, ...prev];
+        });
+        setDirty(false);
+        const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        setLastSavedAt(hora);
+        if (!silent) {
+          notify(
+            uid
+              ? `Projeto completo salvo na nuvem às ${hora} (câmeras, cabeamento, switches, NVR, planta e comercial).`
+              : `Projeto completo salvo neste navegador às ${hora} (câmeras, cabeamento, switches, NVR, planta e comercial).`
+          );
+        }
+      } catch (err) {
+        console.error(err);
+        notify('Não foi possível salvar o projeto agora.');
+      } finally {
+        setSaving(false);
+      }
+    },
+    [notify, projects, user?.uid]
+  );
+
+  const handleExportBackup = useCallback(async () => {
+    try {
+      const fileName = await exportFullProjectBundle(activeProject);
+      notify(`Backup completo exportado: ${fileName} (inclui imagem/PDF da planta).`);
+    } catch (err) {
+      console.error(err);
+      notify('Não foi possível exportar o arquivo de backup.');
+    }
+  }, [activeProject, notify]);
+
+  const handleImportBackup = useCallback(
+    async (file: File) => {
+      try {
+        const { project: imported, hasBackground } = await importFullProjectBundle(file, user?.uid ?? null);
+        const saved = await saveProject(user?.uid ?? null, imported, true);
+        setProjects((prev) => [saved, ...prev]);
+        setActiveProject(saved);
+        setActiveTab('overview');
+        setDirty(false);
+        notify(
+          hasBackground
+            ? 'Projeto completo importado (com imagem/PDF da planta restaurada).'
+            : 'Projeto completo importado com sucesso.'
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Erro ao importar arquivo de backup.');
+      }
+    },
+    [notify, user?.uid]
+  );
+
+  // Update active project + debounced save (>= 1.8s so drags/keystrokes never spam Firestore writes)
+  const updateActiveProject = useCallback(
+    (updater: (prev: ProjectRecord) => ProjectRecord) => {
+      setActiveProject((prev) => {
+        const next = updater(prev);
+        setDirty(true);
+        if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = window.setTimeout(() => {
+          persistCurrentProject(next, true);
+        }, 1800);
+        return next;
+      });
+    },
+    [persistCurrentProject]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
+    };
+  }, []);
+
+  const handleLoginGoogle = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      notify('Conectado com Google — sincronização em nuvem ativada.');
+    } catch (err) {
+      console.error(err);
+      notify('Login cancelado ou bloqueado pelo navegador.');
+    }
+  };
+
+  const handleLogout = async () => {
+    await signOut(auth);
+    notify('Sessão encerrada. Modo local ativo.');
+  };
+
+  const handleNewProject = async () => {
+    const fresh = createNewProject(user?.uid || 'local');
+    setActiveProject(fresh);
+    setProjects((prev) => [fresh, ...prev]);
+    setActiveTab('project');
+    await saveProject(user?.uid ?? null, fresh, true);
+    setDirty(false);
+    notify('Novo projeto criado.');
+  };
+
+  const handleDuplicateProject = async (source: ProjectRecord = activeProject) => {
+    const now = new Date().toISOString();
+    const copy: ProjectRecord = {
+      ...JSON.parse(JSON.stringify(source)),
+      id: makeId('prj'),
+      projectTitle: `${source.projectTitle} (Cópia)`,
+      status: 'Rascunho',
+      createdAtIso: now,
+      updatedAtIso: now,
+    };
+    const saved = await saveProject(user?.uid ?? null, copy, true);
+    setProjects((prev) => [saved, ...prev]);
+    setActiveProject(saved);
+    setDirty(false);
+    notify('Projeto duplicado.');
+  };
+
+  const handleDeleteProject = async (id: string) => {
+    await removeProject(user?.uid ?? null, id);
+    setProjects((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      if (activeProject.id === id && next.length > 0) setActiveProject(next[0]);
+      return next;
+    });
+    notify('Projeto excluído.');
+  };
+
+  const handleSyncProjectFromPlan = () => {
+    updateActiveProject((prev) => {
+      const camNodes = prev.floorPlan.nodes.filter((n) => n.type === 'camera');
+      // Update switch camera assignments from linked cameras when assigned
+      const updatedSwitches = prev.switches.map((sw) => {
+        const linked = camNodes.filter((n) => n.switchId === sw.id);
+        return linked.length > 0 ? { ...sw, assignedCameraCount: linked.length } : sw;
+      });
+      // Update camera group quantities only if user placed more cameras than group total
+      const updatedGroups = prev.cameraGroups.map((g) => {
+        const placedForGroup = camNodes.filter((n) => n.cameraGroupId === g.id).length;
+        return placedForGroup > g.quantity ? { ...g, quantity: placedForGroup } : g;
+      });
+      return {
+        ...prev,
+        cameraGroups: updatedGroups,
+        switches: updatedSwitches,
+        cabling: { ...prev.cabling, useSmartPlanDistances: true },
+      };
+    });
+  };
+
+  const handleSaveProposalHistory = async () => {
+    const record: ProposalRecord = {
+      id: makeId('prop'),
+      ownerId: user?.uid || 'local',
+      projectId: activeProject.id,
+      clientName: activeProject.clientName,
+      projectTitle: activeProject.projectTitle,
+      planTier: activeProject.commercial.selectedPlan,
+      equipmentSubtotal: calc.commercial.equipmentSubtotal,
+      servicesSubtotal: calc.commercial.servicesSubtotal,
+      totalCost: calc.commercial.baseCost,
+      marginPercent: activeProject.commercial.marginPercent,
+      discountPercent: activeProject.commercial.discountPercent,
+      finalPrice: calc.commercial.finalPrice,
+      notes: activeProject.commercial.notes,
+      createdAtIso: new Date().toISOString(),
+    };
+    const saved = await saveProposal(user?.uid ?? null, record);
+    setProposals((prev) => [saved, ...prev]);
+    notify('Proposta registrada no histórico.');
+  };
+
+  const handleExportPdf = async () => {
+    setExportingPdf(true);
+    try {
+      const targetSvg = topologySvgRef.current || offscreenTopoRef.current;
+      await exportTechnicalReportPdf(activeProject, calc, targetSvg);
+      notify('Relatório técnico PDF exportado.');
+    } catch (err) {
+      console.error(err);
+      notify('Erro ao gerar o PDF técnico.');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Visão Geral';
+  const criticalCount = calc.diagnostics.filter((d) => d.severity === 'critical').length;
+
+  return (
+    <div className="min-h-screen flex bg-[#F4F6FA] text-[#0F172A]">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileMenuOpen ? (
+        <div
+          className="fixed inset-0 bg-black/40 z-30 lg:hidden no-print"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+      ) : null}
+
+      {/* Corporate Navy Sidebar */}
+      <aside
+        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-64 bg-[#0B1B34] text-white flex flex-col shrink-0 transition-transform duration-200 no-print ${
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
+        }`}
+      >
+        <div className="px-5 py-5 border-b border-white/10 flex items-center justify-between">
+          <div>
+            <div className="font-display text-base font-extrabold tracking-tight text-white leading-tight">
+              NDS SMART DESIGN
+            </div>
+            <div className="text-[11px] text-sky-300 mt-0.5">NDS CFTV Digital</div>
+          </div>
+          <button
+            className="lg:hidden text-slate-300 hover:text-white cursor-pointer"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="Fechar menu"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-md text-sm font-medium transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#13294B] text-white'
+                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0 truncate">
+                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#38BDF8]' : 'text-slate-400'}`} />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.id === 'diagnostics' && criticalCount > 0 ? (
+                  <span className="font-mono text-[11px] font-bold text-red-300 shrink-0">
+                    {criticalCount}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="px-4 py-4 border-t border-white/10 space-y-2.5">
+          {user ? (
+            <div className="space-y-2">
+              <div className="text-xs text-slate-300 truncate" title={user.email || ''}>
+                {user.displayName || user.email}
+              </div>
+              <div className="text-[11px] text-sky-300">Nuvem Firebase ativa</div>
+              <button
+                onClick={handleLogout}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-md border border-white/15 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sair
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="text-[11px] text-slate-400 leading-snug">
+                Salvando neste navegador. Entre com Google para sincronizar na nuvem.
+              </div>
+              <button
+                onClick={handleLoginGoogle}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-md bg-[#0284C7] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0369A1] cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Entrar com Google
+              </button>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar Contract (breadcrumb + primary actions) */}
+        <header className="sticky top-0 z-20 bg-white border-b border-slate-200 px-4 lg:px-6 h-14 flex items-center justify-between gap-4 no-print">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              className="lg:hidden p-1.5 rounded-md text-slate-700 hover:bg-slate-100 cursor-pointer"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Abrir menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 text-sm min-w-0 truncate">
+              <span className="text-slate-500 hidden sm:inline truncate max-w-[200px]">
+                {activeProject.projectTitle}
+              </span>
+              <span className="text-slate-300 hidden sm:inline">/</span>
+              <span className="font-display font-bold text-[#0B1B34] whitespace-nowrap shrink-0">
+                {activeNavLabel}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => persistCurrentProject(activeProject, false)}
+              disabled={saving}
+              className={btnSecondaryCls}
+              title={
+                lastSavedAt
+                  ? `Salva todo o projeto (câmeras, cabeamento, switches, NVR, planta e comercial). Último salvamento: ${lastSavedAt}`
+                  : 'Salva todo o projeto (câmeras, cabeamento, switches, NVR, planta e comercial).'
+              }
+            >
+              <Save className="w-4 h-4" />
+              <span className="hidden sm:inline">
+                {saving ? 'Salvando…' : dirty ? 'Salvar Projeto' : lastSavedAt ? `Salvo ${lastSavedAt}` : 'Salvo'}
+              </span>
+            </button>
+            <button
+              onClick={() => window.print()}
+              className={`${btnSecondaryCls} hidden md:inline-flex`}
+              title="Imprimir tela"
+            >
+              <Printer className="w-4 h-4" />
+              Imprimir
+            </button>
+            <button
+              onClick={handleExportPdf}
+              disabled={exportingPdf}
+              className={btnPrimaryCls}
+            >
+              <FileDown className="w-4 h-4" />
+              <span className="hidden sm:inline">{exportingPdf ? 'Gerando…' : 'Relatório PDF'}</span>
+            </button>
+          </div>
+        </header>
+
+        {toast ? (
+          <div className="fixed bottom-5 right-5 z-50 bg-[#0B1B34] text-white text-xs font-medium px-4 py-2.5 rounded-md shadow-lg border border-white/10 no-print">
+            {toast}
+          </div>
+        ) : null}
+
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+          {loadingData ? (
+            <div className="space-y-4">
+              <div className="h-10 bg-slate-200/70 rounded animate-pulse w-1/3" />
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {[1, 2, 3, 4].map((i) => (
+                  <div key={i} className="h-24 bg-slate-200/60 rounded-lg animate-pulse" />
+                ))}
+              </div>
+              <div className="h-64 bg-slate-200/50 rounded-lg animate-pulse" />
+            </div>
+          ) : (
+            <>
+              {activeTab === 'overview' && (
+                <OverviewModule
+                  project={activeProject}
+                  calc={calc}
+                  onNavigate={(tab) => setActiveTab(tab as TabId)}
+                  onExportPdf={handleExportPdf}
+                />
+              )}
+              {activeTab === 'project' && (
+                <ProjectInfoModule
+                  project={activeProject}
+                  clients={clients}
+                  onChange={(patch) => updateActiveProject((p) => ({ ...p, ...patch }))}
+                  onNewProject={handleNewProject}
+                  onDuplicateProject={() => handleDuplicateProject(activeProject)}
+                  onExportBackup={handleExportBackup}
+                  onImportBackup={handleImportBackup}
+                />
+              )}
+              {activeTab === 'cameras' && (
+                <CamerasModule
+                  groups={activeProject.cameraGroups}
+                  calc={calc}
+                  catalogCameras={catalogCameras}
+                  onChange={(next) => updateActiveProject((p) => ({ ...p, cameraGroups: next }))}
+                />
+              )}
+              {activeTab === 'cabling' && (
+                <CablingPoeModule
+                  cabling={activeProject.cabling}
+                  network={activeProject.network}
+                  calc={calc}
+                  onChangeCabling={(patch) =>
+                    updateActiveProject((p) => ({ ...p, cabling: { ...p.cabling, ...patch } }))
+                  }
+                  onChangeNetwork={(patch) =>
+                    updateActiveProject((p) => ({ ...p, network: { ...p.network, ...patch } }))
+                  }
+                />
+              )}
+              {activeTab === 'switches' && (
+                <SwitchesNetworkModule
+                  switches={activeProject.switches}
+                  network={activeProject.network}
+                  calc={calc}
+                  catalogSwitches={catalogSwitches}
+                  onChangeSwitches={(next) => updateActiveProject((p) => ({ ...p, switches: next }))}
+                  onChangeNetwork={(patch) =>
+                    updateActiveProject((p) => ({ ...p, network: { ...p.network, ...patch } }))
+                  }
+                />
+              )}
+              {activeTab === 'storage' && (
+                <StorageModule
+                  storage={activeProject.storage}
+                  calc={calc}
+                  catalogNvrs={catalogNvrs}
+                  onChange={(patch) =>
+                    updateActiveProject((p) => ({ ...p, storage: { ...p.storage, ...patch } }))
+                  }
+                />
+              )}
+              {activeTab === 'topology' && (
+                <TopologyModule
+                  project={activeProject}
+                  calc={calc}
+                  svgRef={topologySvgRef}
+                  onExportPdf={handleExportPdf}
+                />
+              )}
+              {activeTab === 'smartplan' && (
+                <SmartPlanModule
+                  project={activeProject}
+                  onChangeFloorPlan={(next) => updateActiveProject((p) => ({ ...p, floorPlan: next }))}
+                  onSyncProjectFromPlan={handleSyncProjectFromPlan}
+                />
+              )}
+              {activeTab === 'diagnostics' && <DiagnosticsModule calc={calc} />}
+              {activeTab === 'commercial' && (
+                <CommercialModule
+                  project={activeProject}
+                  calc={calc}
+                  onChangeCommercial={(next) => updateActiveProject((p) => ({ ...p, commercial: next }))}
+                  onSaveProposalHistory={handleSaveProposalHistory}
+                />
+              )}
+              {activeTab === 'database' && (
+                <DatabaseModule
+                  projects={projects}
+                  activeProjectId={activeProject.id}
+                  clients={clients}
+                  catalog={combinedCatalog}
+                  proposals={proposals}
+                  isCloud={Boolean(user)}
+                  onSelectProject={(p) => {
+                    setActiveProject(p);
+                    setActiveTab('overview');
+                    setDirty(false);
+                  }}
+                  onNewProject={handleNewProject}
+                  onDuplicateProject={handleDuplicateProject}
+                  onDeleteProject={handleDeleteProject}
+                  onExportBackup={handleExportBackup}
+                  onImportBackup={handleImportBackup}
+                  onSaveClient={async (c) => {
+                    const saved = await saveClient(user?.uid ?? null, c, true);
+                    setClients((prev) => [...prev, saved]);
+                    notify('Cliente salvo.');
+                  }}
+                  onDeleteClient={async (id) => {
+                    await removeClient(user?.uid ?? null, id);
+                    setClients((prev) => prev.filter((c) => c.id !== id));
+                    notify('Cliente removido.');
+                  }}
+                  onSaveEquipment={async (eq) => {
+                    const saved = await saveEquipmentItem(user?.uid ?? null, eq, true);
+                    setUserEquipment((prev) => [...prev, saved]);
+                    notify('Equipamento adicionado ao catálogo.');
+                  }}
+                  onDeleteEquipment={async (id) => {
+                    await removeEquipmentItem(user?.uid ?? null, id);
+                    setUserEquipment((prev) => prev.filter((e) => e.id !== id));
+                    notify('Equipamento removido.');
+                  }}
+                />
+              )}
+            </>
+          )}
+        </main>
+
+        {/* Quiet Footer */}
+        <footer className="border-t border-slate-200 px-6 py-3 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2 bg-white no-print">
+          <span>NDS SMART DESIGN · NDS CFTV Digital</span>
+          <span>Inteligência que dimensiona. Engenharia que protege.</span>
+        </footer>
+
+        {/* Offscreen Topology SVG so PDF export always embeds the vector diagram from any tab */}
+        <div className="fixed -left-[9999px] top-0 w-[1120px] pointer-events-none opacity-0" aria-hidden="true">
+          <TopologySvgCanvas project={activeProject} calc={calc} svgRef={offscreenTopoRef} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <WorkspaceShell />
+    </AppErrorBoundary>
+  );
+}

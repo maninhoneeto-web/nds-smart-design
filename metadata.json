@@ -1,0 +1,6 @@
+{
+  "name": "NDS SMART DESIGN",
+  "description": "Plataforma inteligente de dimensionamento de CFTV IP, redes estruturadas e plantas técnicas da NDS CFTV Digital. Inteligência que dimensiona. Engenharia que protege.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

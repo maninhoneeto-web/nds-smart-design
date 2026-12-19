@@ -1,0 +1,298 @@
+export type InstallationType =
+  | 'Residencial'
+  | 'Comercial'
+  | 'Industrial'
+  | 'Condomínio'
+  | 'Corporativo'
+  | 'Hospitalar'
+  | 'Educacional';
+
+export type CameraResolution = '2 MP' | '4 MP' | '5 MP' | '8 MP' | 'Personalizada';
+export type VideoCodec = 'H.264' | 'H.265' | 'H.265+' | 'Outro';
+export type CameraType = 'Bullet' | 'Dome' | 'Turret' | 'PTZ' | 'Panorâmica';
+export type PowerMethod = 'PoE' | 'PoE+' | 'Fonte Individual';
+export type PoEStandard = 'IEEE 802.3af' | 'IEEE 802.3at' | 'IEEE 802.3bt (Tipo 3)' | 'IEEE 802.3bt (Tipo 4)';
+
+export type CableCategory = 'Cat5e' | 'Cat6' | 'Cat6A';
+export type CableEnvironment = 'Interna' | 'Externa';
+export type CableShielding = 'UTP' | 'Blindado (FTP/STP)';
+
+export type RecordingMode = 'Contínua' | 'Movimento';
+export type RaidLevel = 'Sem RAID' | 'RAID 0' | 'RAID 1' | 'RAID 5' | 'RAID 6' | 'RAID 10';
+
+export type PlanTier = 'diagnostico' | 'executivo' | 'implantacao';
+export type ProjectStatus = 'Rascunho' | 'Em Análise' | 'Aprovado' | 'Proposta Enviada';
+
+export interface CameraGroup {
+  id: string;
+  name: string;
+  quantity: number;
+  brand: string;
+  model: string;
+  resolution: CameraResolution;
+  customResolution?: string;
+  fps: number;
+  codec: VideoCodec;
+  bitrateMbps: number;
+  powerWatts: number;
+  cameraType: CameraType;
+  powerMethod: PowerMethod;
+  fovAngleDeg: number;
+  fovRangeM: number;
+}
+
+export interface CablingConfig {
+  extraNetworkPoints: number;
+  averageDistanceM: number;
+  customDistancesM: number[];
+  category: CableCategory;
+  environment: CableEnvironment;
+  shielding: CableShielding;
+  racksCount: number;
+  switchLocations: string;
+  fiberBackboneNeeded: boolean;
+  slackPercent: number;
+  terminationAllowanceM: number;
+  verticalDropM: number;
+  useSmartPlanDistances: boolean;
+}
+
+export interface SwitchSpec {
+  id: string;
+  name: string;
+  brand: string;
+  model: string;
+  location: string;
+  quantity?: number;
+  totalPorts: number;
+  gigabitPorts: number;
+  ports2_5G: number;
+  sfpPorts: number;
+  sfpPlusPorts: number;
+  switchingCapacityGbps: number;
+  poeBudgetW: number;
+  maxWattsPerPort: number;
+  managed: boolean;
+  vlanSupport: boolean;
+  qosSupport: boolean;
+  assignedCameraCount: number;
+  assignedPoELoadOverrideW?: number;
+}
+
+export interface NetworkConfig {
+  growthMarginPercent: number;
+  poeMarginPercent: number;
+  cableLossPercent: number;
+  trafficOverheadPercent: number;
+  monitoringStations: number;
+  streamsPerStation: number;
+  vlanSegmented: boolean;
+  firewallPresent: boolean;
+  uplinkSpeedMbps: number; // 1000 | 2500 | 10000
+}
+
+export interface StorageConfig {
+  retentionDays: number;
+  recordingMode: RecordingMode;
+  motionDutyCyclePercent: number;
+  nvrCount: number;
+  nvrChannels: number;
+  nvrIncomingMbps: number;
+  nvrBays: number;
+  diskCapacityTB: number;
+  raidLevel: RaidLevel;
+  storageMarginPercent: number;
+  filesystemOverheadPercent: number;
+}
+
+export interface FloorWall {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  kind: 'wall' | 'room';
+  label?: string;
+}
+
+export interface FloorNode {
+  id: string;
+  code: string; // CAM-01, SW-01, RACK-01, NVR-01, PT-01
+  type: 'camera' | 'switch' | 'rack' | 'nvr' | 'point';
+  x: number;
+  y: number;
+  rotationDeg: number;
+  fovAngleDeg: number;
+  fovRangeM: number;
+  cameraGroupId?: string;
+  cameraType?: CameraType;
+  label: string;
+  switchId?: string;
+  powerWatts?: number;
+  bitrateMbps?: number;
+  notes?: string;
+}
+
+export interface FloorCable {
+  id: string;
+  code: string; // CAB-01
+  fromNodeId: string;
+  toNodeId: string;
+  points: { x: number; y: number }[];
+  color: string;
+  category: CableCategory | 'Fibra Óptica';
+  lengthPx: number;
+  estimatedLengthM: number;
+}
+
+export interface FloorTextNote {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+}
+
+export interface FloorPlanLayers {
+  background: boolean;
+  walls: boolean;
+  cameras: boolean;
+  fov: boolean;
+  cables: boolean;
+  infra: boolean;
+  grid: boolean;
+  labels: boolean;
+}
+
+export interface FloorPlanState {
+  width: number;
+  height: number;
+  scaleMetersPerPx: number | null; // null = not yet calibrated
+  gridSizePx: number;
+  snapToGrid: boolean;
+  backgroundFileName?: string;
+  walls: FloorWall[];
+  nodes: FloorNode[];
+  cables: FloorCable[];
+  texts: FloorTextNote[];
+  layers: FloorPlanLayers;
+}
+
+export interface CommercialLineItem {
+  id: string;
+  category: 'Equipamento' | 'Cabeamento' | 'Infraestrutura' | 'Instalação' | 'Mão de Obra';
+  description: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number; // Always manually entered by the user; never invented!
+}
+
+export interface CommercialConfig {
+  selectedPlan: PlanTier;
+  marginPercent: number;
+  discountPercent: number;
+  validityDays: number;
+  paymentTerms: string;
+  notes: string;
+  items: CommercialLineItem[];
+  installationCost: number;
+  laborCost: number;
+}
+
+export interface ProjectRecord {
+  id: string;
+  ownerId: string;
+  clientId: string;
+  clientName: string;
+  companyName: string;
+  address: string;
+  technicalLead: string;
+  projectDate: string;
+  projectTitle: string;
+  installationType: InstallationType;
+  status: ProjectStatus;
+  objective: string;
+  cameraGroups: CameraGroup[];
+  cabling: CablingConfig;
+  switches: SwitchSpec[];
+  network: NetworkConfig;
+  storage: StorageConfig;
+  floorPlan: FloorPlanState;
+  commercial: CommercialConfig;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  updatedAtIso: string;
+  createdAtIso: string;
+}
+
+export interface ClientRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  company: string;
+  email: string;
+  phone: string;
+  address: string;
+  notes: string;
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+
+export interface EquipmentCatalogItem {
+  id: string;
+  ownerId: string;
+  category: 'camera' | 'switch' | 'nvr';
+  brand: string;
+  model: string;
+  description: string;
+  isReference: boolean;
+  specs: Record<string, string | number | boolean>;
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+
+export interface ProposalRecord {
+  id: string;
+  ownerId: string;
+  projectId: string;
+  clientName: string;
+  projectTitle: string;
+  planTier: PlanTier;
+  equipmentSubtotal: number;
+  servicesSubtotal: number;
+  totalCost: number;
+  marginPercent: number;
+  discountPercent: number;
+  finalPrice: number;
+  notes: string;
+  createdAtIso: string;
+}
+
+export type DiagnosticSeverity = 'critical' | 'warning' | 'info' | 'ok';
+
+export interface DiagnosticFinding {
+  id: string;
+  severity: DiagnosticSeverity;
+  category: 'Cabeamento' | 'PoE' | 'Switches' | 'Rede' | 'Armazenamento' | 'Arquitetura';
+  title: string;
+  consequence: string;
+  recommendation: string;
+  fixSuggestion: string;
+  metric?: string;
+}
+
+export interface AuditFormula {
+  module: string;
+  label: string;
+  formula: string;
+  result: string;
+  assumption: string;
+}
+
+export interface MaterialItem {
+  id: string;
+  category: 'Equipamento' | 'Cabeamento' | 'Infraestrutura';
+  description: string;
+  unit: string;
+  quantity: number;
+  specNote: string;
+}

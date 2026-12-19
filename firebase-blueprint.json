@@ -1,0 +1,109 @@
+{
+  "entities": {
+    "Client": {
+      "title": "Client",
+      "description": "Cliente cadastrado na plataforma NDS SMART DESIGN.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "company": { "type": "string", "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 180 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "address": { "type": "string", "maxLength": 280 },
+        "notes": { "type": "string", "maxLength": 1200 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "updatedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "company", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Projeto técnico de CFTV IP, cabeamento, PoE, NVR e planta NDS Smart Plan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "projectTitle": { "type": "string", "maxLength": 180 },
+        "clientName": { "type": "string", "maxLength": 160 },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 280 },
+        "technicalLead": { "type": "string", "maxLength": 160 },
+        "projectDate": { "type": "string", "maxLength": 20 },
+        "installationType": {
+          "type": "string",
+          "enum": ["Residencial", "Comercial", "Industrial", "Condomínio", "Corporativo", "Hospitalar", "Educacional"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Rascunho", "Em Análise", "Aprovado", "Proposta Enviada"]
+        },
+        "objective": { "type": "string", "maxLength": 1500 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "updatedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "projectTitle", "installationType", "status", "createdAt", "updatedAt"]
+    },
+    "Equipment": {
+      "title": "Equipment",
+      "description": "Equipamento cadastrado no catálogo técnico (câmera, switch ou NVR).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["camera", "switch", "nvr"] },
+        "brand": { "type": "string", "maxLength": 120 },
+        "model": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 600 },
+        "isReference": { "type": "boolean" },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "updatedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "category", "brand", "model", "createdAt", "updatedAt"]
+    },
+    "Proposal": {
+      "title": "Proposal",
+      "description": "Histórico de proposta comercial gerada a partir de um projeto.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 160 },
+        "projectTitle": { "type": "string", "maxLength": 180 },
+        "planTier": { "type": "string", "enum": ["diagnostico", "executivo", "implantacao"] },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "projectId", "projectTitle", "planTier", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/clients/{clientId}": {
+      "schema": { "$ref": "Client" },
+      "description": "Clientes cadastrados isolados por ownerId."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "Project" },
+      "description": "Projetos de engenharia CFTV IP e plantas Smart Plan isolados por ownerId."
+    },
+    "/equipment/{equipmentId}": {
+      "schema": { "$ref": "Equipment" },
+      "description": "Catálogo personalizado de câmeras, switches e NVRs isolado por ownerId."
+    },
+    "/proposals/{proposalId}": {
+      "schema": { "$ref": "Proposal" },
+      "description": "Histórico de propostas comerciais isolado por ownerId."
+    }
+  }
+}
