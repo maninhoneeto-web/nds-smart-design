@@ -196,16 +196,34 @@ export interface ProjectCalculations {
     retentionEstimateWithRecommendedDisksDays: number;
   };
   commercial: {
+    materialsCostSubtotal: number;
     equipmentSubtotal: number;
     servicesSubtotal: number;
+    effectiveMarginPercent: number;
     baseCost: number;
     marginValue: number;
+    priceBeforeDiscount: number;
     discountValue: number;
     finalPrice: number;
   };
   diagnostics: DiagnosticFinding[];
   materials: MaterialItem[];
   formulas: AuditFormula[];
+}
+
+export function getEffectiveMaterialMarginPercent(
+  commercial: Pick<ProjectRecord['commercial'], 'applyMaterialMargin' | 'marginPercent'>
+): number {
+  if (commercial.applyMaterialMargin === false) return 0;
+  return Math.max(0, Number(commercial.marginPercent) || 0);
+}
+
+export function computeSaleUnitPrice(
+  unitCost: number,
+  commercial: Pick<ProjectRecord['commercial'], 'applyMaterialMargin' | 'marginPercent'>
+): number {
+  const marginPct = getEffectiveMaterialMarginPercent(commercial);
+  return Math.max(0, Number(unitCost) || 0) * (1 + marginPct / 100);
 }
 
 export function calculateProject(project: ProjectRecord): ProjectCalculations {
@@ -464,16 +482,18 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       ? (usableCapacityTB * fsOverheadDivisor) / (dailyStorageTB * storageMarginFactor)
       : 0;
 
-  // 7. Commercial Totals (100% user-entered prices; never invented)
-  const equipmentSubtotal = commercial.items.reduce(
+  // 7. Commercial Totals (100% user-entered costs; margin applies only to materials/equipment when enabled)
+  const effectiveMarginPercent = getEffectiveMaterialMarginPercent(commercial);
+  const materialsCostSubtotal = commercial.items.reduce(
     (acc, item) => acc + Math.max(0, item.quantity || 0) * Math.max(0, item.unitPrice || 0),
     0
   );
+  const equipmentSubtotal = materialsCostSubtotal * (1 + effectiveMarginPercent / 100);
   const servicesSubtotal =
     Math.max(0, commercial.installationCost || 0) + Math.max(0, commercial.laborCost || 0);
-  const baseCost = equipmentSubtotal + servicesSubtotal;
-  const marginValue = baseCost * (Math.max(0, commercial.marginPercent || 0) / 100);
-  const priceBeforeDiscount = baseCost + marginValue;
+  const baseCost = materialsCostSubtotal + servicesSubtotal;
+  const marginValue = equipmentSubtotal - materialsCostSubtotal;
+  const priceBeforeDiscount = equipmentSubtotal + servicesSubtotal;
   const discountValue = priceBeforeDiscount * (Math.min(100, Math.max(0, commercial.discountPercent || 0)) / 100);
   const finalPrice = Math.max(0, priceBeforeDiscount - discountValue);
 
@@ -1049,10 +1069,13 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       retentionEstimateWithRecommendedDisksDays,
     },
     commercial: {
+      materialsCostSubtotal,
       equipmentSubtotal,
       servicesSubtotal,
+      effectiveMarginPercent,
       baseCost,
       marginValue,
+      priceBeforeDiscount,
       discountValue,
       finalPrice,
     },

@@ -28,25 +28,32 @@ import {
   REFERENCE_EQUIPMENT_CATALOG,
 } from './engine/defaults';
 import { auth, googleProvider, testConnection } from './lib/firebase';
+import { loadCompanyProfile, saveCompanyProfile } from './lib/companyStore';
 import { exportCommercialProposalPdf, exportTechnicalReportPdf } from './lib/pdfExport';
 import { exportFullProjectBundle, importFullProjectBundle } from './lib/projectBackup';
 import {
   listClients,
   listEquipment,
+  listPriceCatalog,
   listProjects,
   listProposals,
   removeClient,
   removeEquipmentItem,
+  removePriceCatalogItem,
   removeProject,
   saveClient,
   saveEquipmentItem,
+  savePriceCatalogItem,
   saveProject,
   saveProjectLocal,
   saveProposal,
 } from './lib/repository';
 import type {
   ClientRecord,
+  CommercialLineItem,
+  CompanyProfile,
   EquipmentCatalogItem,
+  PriceCatalogItem,
   ProjectRecord,
   ProposalRecord,
 } from './types/project';
@@ -100,6 +107,8 @@ function WorkspaceShell() {
   const [activeProject, setActiveProject] = useState<ProjectRecord>(() => createSampleProject('local'));
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [userEquipment, setUserEquipment] = useState<EquipmentCatalogItem[]>([]);
+  const [priceCatalog, setPriceCatalog] = useState<PriceCatalogItem[]>([]);
+  const [companyProfile, setCompanyProfile] = useState<CompanyProfile>(() => loadCompanyProfile());
   const [proposals, setProposals] = useState<ProposalRecord[]>([]);
 
   const [loadingData, setLoadingData] = useState(true);
@@ -152,8 +161,9 @@ function WorkspaceShell() {
       listClients(uid),
       listEquipment(uid),
       listProposals(uid),
+      listPriceCatalog(uid),
     ])
-      .then(async ([prjs, cls, eqs, props]) => {
+      .then(async ([prjs, cls, eqs, props, prices]) => {
         if (!alive) return;
         let resolvedProjects = prjs;
         if (resolvedProjects.length === 0) {
@@ -205,6 +215,7 @@ function WorkspaceShell() {
         setClients(resolvedClients);
         setUserEquipment(eqs);
         setProposals(props);
+        setPriceCatalog(prices);
         setDirty(false);
       })
       .catch((err) => {
@@ -402,6 +413,7 @@ function WorkspaceShell() {
         const saved = await saveProject(user?.uid ?? null, imported, true);
         setProjects((prev) => [saved, ...prev]);
         setActiveProject(saved);
+        setCompanyProfile(loadCompanyProfile());
         setActiveTab('overview');
         setDirty(false);
         notify(
@@ -588,9 +600,9 @@ function WorkspaceShell() {
     }
   };
 
-  const runExportCommercialPdf = () => {
+  const runExportCommercialPdf = async () => {
     try {
-      exportCommercialProposalPdf(activeProject, calc);
+      await exportCommercialProposalPdf(activeProject, calc, companyProfile);
       notify('Proposta comercial PDF exportada.');
     } catch (err) {
       console.error(err);
@@ -611,7 +623,45 @@ function WorkspaceShell() {
       setPdfWarningTarget('commercial');
       return;
     }
-    runExportCommercialPdf();
+    void runExportCommercialPdf();
+  };
+
+  const handleChangeCompanyProfile = (next: CompanyProfile) => {
+    setCompanyProfile(next);
+    saveCompanyProfile(next);
+  };
+
+  const handleQuickSavePriceItem = async (payload: {
+    category: CommercialLineItem['category'];
+    description: string;
+    unit: string;
+    unitCost: number;
+    photoUrl?: string;
+  }) => {
+    const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+    const existing = priceCatalog.find((p) => norm(p.description) === norm(payload.description));
+    const now = new Date().toISOString();
+    const record: PriceCatalogItem = {
+      id: existing?.id || makeId('prc'),
+      ownerId: user?.uid || 'local',
+      category: payload.category,
+      description: payload.description.trim(),
+      unit: payload.unit.trim() || 'un',
+      unitCost: Math.max(0, Number(payload.unitCost) || 0),
+      photoUrl: payload.photoUrl,
+      createdAtIso: existing?.createdAtIso || now,
+      updatedAtIso: now,
+    };
+    try {
+      const saved = await savePriceCatalogItem(user?.uid ?? null, record, !existing);
+      setPriceCatalog((prev) =>
+        existing ? prev.map((x) => (x.id === saved.id ? saved : x)) : [saved, ...prev]
+      );
+      notify(existing ? 'Item atualizado no Catálogo de Preços Base.' : 'Item salvo no Catálogo de Preços Base.');
+    } catch (err) {
+      console.error(err);
+      notify('Salvo localmente, mas falhou ao sincronizar na nuvem.');
+    }
   };
 
   const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Visão Geral';
@@ -881,6 +931,10 @@ function WorkspaceShell() {
                 <CommercialModule
                   project={activeProject}
                   calc={calc}
+                  companyProfile={companyProfile}
+                  priceCatalog={priceCatalog}
+                  onChangeCompanyProfile={handleChangeCompanyProfile}
+                  onSaveToPriceCatalog={handleQuickSavePriceItem}
                   onChangeCommercial={(next) => updateActiveProject((p) => ({ ...p, commercial: next }))}
                   onSaveProposalHistory={handleSaveProposalHistory}
                   onExportProposalPdf={handleRequestCommercialPdf}
@@ -892,6 +946,7 @@ function WorkspaceShell() {
                   activeProjectId={activeProject.id}
                   clients={clients}
                   catalog={combinedCatalog}
+                  priceCatalog={priceCatalog}
                   proposals={proposals}
                   isCloud={Boolean(user)}
                   onSelectProject={(p) => {
@@ -927,6 +982,19 @@ function WorkspaceShell() {
                     await removeEquipmentItem(user?.uid ?? null, id);
                     setUserEquipment((prev) => prev.filter((e) => e.id !== id));
                     notify('Equipamento removido.');
+                  }}
+                  onSavePriceItem={async (item) => {
+                    const isNew = !priceCatalog.some((x) => x.id === item.id);
+                    const saved = await savePriceCatalogItem(user?.uid ?? null, item, isNew);
+                    setPriceCatalog((prev) =>
+                      isNew ? [saved, ...prev] : prev.map((x) => (x.id === saved.id ? saved : x))
+                    );
+                    notify(isNew ? 'Preço base cadastrado.' : 'Preço base atualizado.');
+                  }}
+                  onDeletePriceItem={async (id) => {
+                    await removePriceCatalogItem(user?.uid ?? null, id);
+                    setPriceCatalog((prev) => prev.filter((x) => x.id !== id));
+                    notify('Preço base removido.');
                   }}
                 />
               )}
@@ -975,7 +1043,7 @@ function WorkspaceShell() {
                     const target = pdfWarningTarget;
                     setPdfWarningTarget(null);
                     if (target === 'technical') void runExportTechnicalPdf();
-                    else runExportCommercialPdf();
+                    else void runExportCommercialPdf();
                   }}
                 >
                   Exportar mesmo assim

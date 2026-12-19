@@ -1,5 +1,6 @@
 import { makeId } from '../engine/defaults';
-import type { ProjectRecord } from '../types/project';
+import type { CompanyProfile, ProjectRecord } from '../types/project';
+import { loadCompanyProfile, saveCompanyProfile } from './companyStore';
 import { loadFloorPlanBackground, saveFloorPlanBackground } from './floorPlanBgStore';
 
 export interface ProjectBackupBundle {
@@ -8,6 +9,7 @@ export interface ProjectBackupBundle {
   exportedAtIso: string;
   project: ProjectRecord;
   floorPlanBackgroundDataUrl: string | null;
+  companyProfile?: CompanyProfile;
 }
 
 export async function exportFullProjectBundle(project: ProjectRecord): Promise<string> {
@@ -18,6 +20,7 @@ export async function exportFullProjectBundle(project: ProjectRecord): Promise<s
     exportedAtIso: new Date().toISOString(),
     project: JSON.parse(JSON.stringify(project)) as ProjectRecord,
     floorPlanBackgroundDataUrl: bg,
+    companyProfile: loadCompanyProfile(),
   };
 
   const json = JSON.stringify(bundle, null, 2);
@@ -80,6 +83,10 @@ export async function importFullProjectBundle(
   if (typeof obj.floorPlanBackgroundDataUrl === 'string' && obj.floorPlanBackgroundDataUrl.startsWith('data:image/')) {
     await saveFloorPlanBackground(newId, obj.floorPlanBackgroundDataUrl);
     hasBackground = true;
+  }
+
+  if (obj.companyProfile && typeof obj.companyProfile === 'object') {
+    saveCompanyProfile({ ...loadCompanyProfile(), ...obj.companyProfile });
   }
 
   return { project: importedProject, hasBackground };

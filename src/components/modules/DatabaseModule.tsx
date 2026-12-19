@@ -1,10 +1,13 @@
 import { useRef, useState } from 'react';
-import { Copy, Download, FolderOpen, Plus, Trash2, Upload } from 'lucide-react';
+import { Copy, Download, FolderOpen, ImagePlus, Plus, Trash2, Upload, X } from 'lucide-react';
 import { makeId } from '../../engine/defaults';
-import { formatBRL } from '../../lib/pdfExport';
+import { formatBRL, formatDateBR } from '../../lib/formatters';
+import { compressImageFileToDataUrl } from '../../lib/imageUtils';
 import type {
   ClientRecord,
+  CommercialLineItem,
   EquipmentCatalogItem,
+  PriceCatalogItem,
   ProjectRecord,
   ProposalRecord,
 } from '../../types/project';
@@ -16,13 +19,14 @@ import {
   SectionHeader,
 } from '../shared/UiPrimitives';
 
-type DbTab = 'projects' | 'clients' | 'catalog' | 'proposals';
+type DbTab = 'projects' | 'clients' | 'catalog' | 'prices' | 'proposals';
 
 export function DatabaseModule({
   projects,
   activeProjectId,
   clients,
   catalog,
+  priceCatalog,
   proposals,
   isCloud,
   onSelectProject,
@@ -35,11 +39,14 @@ export function DatabaseModule({
   onDeleteClient,
   onSaveEquipment,
   onDeleteEquipment,
+  onSavePriceItem,
+  onDeletePriceItem,
 }: {
   projects: ProjectRecord[];
   activeProjectId: string;
   clients: ClientRecord[];
   catalog: EquipmentCatalogItem[];
+  priceCatalog: PriceCatalogItem[];
   proposals: ProposalRecord[];
   isCloud: boolean;
   onSelectProject: (p: ProjectRecord) => void;
@@ -52,13 +59,32 @@ export function DatabaseModule({
   onDeleteClient: (id: string) => void;
   onSaveEquipment: (item: EquipmentCatalogItem) => void;
   onDeleteEquipment: (id: string) => void;
+  onSavePriceItem: (item: PriceCatalogItem) => void;
+  onDeletePriceItem: (id: string) => void;
 }) {
   const [tab, setTab] = useState<DbTab>('projects');
   const [search, setSearch] = useState('');
   const importRef = useRef<HTMLInputElement | null>(null);
+  const pricePhotoRef = useRef<HTMLInputElement | null>(null);
 
   // Client form state
   const [clientDraft, setClientDraft] = useState({ name: '', company: '', email: '', phone: '', address: '', notes: '' });
+
+  // Base price catalog form state
+  const [priceDraft, setPriceDraft] = useState<{
+    id?: string;
+    category: CommercialLineItem['category'];
+    description: string;
+    unit: string;
+    unitCost: number;
+    photoUrl: string;
+  }>({
+    category: 'Equipamento',
+    description: '',
+    unit: 'un',
+    unitCost: 0,
+    photoUrl: '',
+  });
 
   // Equipment form state
   const [eqDraft, setEqDraft] = useState({
@@ -135,6 +161,7 @@ export function DatabaseModule({
                 ['projects', `Projetos (${projects.length})`],
                 ['clients', `Clientes (${clients.length})`],
                 ['catalog', `Catálogo (${catalog.length})`],
+                ['prices', `Preços Base (${priceCatalog.length})`],
                 ['proposals', `Propostas (${proposals.length})`],
               ] as [DbTab, string][]
             ).map(([id, label]) => (
@@ -414,6 +441,221 @@ export function DatabaseModule({
         </div>
       ) : null}
 
+      {tab === 'prices' ? (
+        <div className="space-y-6">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!priceDraft.description.trim()) return;
+              const now = new Date().toISOString();
+              onSavePriceItem({
+                id: priceDraft.id || makeId('prc'),
+                ownerId: 'local',
+                category: priceDraft.category,
+                description: priceDraft.description.trim(),
+                unit: priceDraft.unit.trim() || 'un',
+                unitCost: Math.max(0, Number(priceDraft.unitCost) || 0),
+                photoUrl: priceDraft.photoUrl.trim() || undefined,
+                createdAtIso: now,
+                updatedAtIso: now,
+              });
+              setPriceDraft({ category: 'Equipamento', description: '', unit: 'un', unitCost: 0, photoUrl: '' });
+            }}
+            className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+          >
+            <div>
+              <h3 className="font-display text-sm font-bold text-[#0B1B34]">
+                {priceDraft.id ? 'Editar Item de Preço Base' : 'Cadastrar Custo e Foto Padrão'}
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Esses valores são preenchidos automaticamente quando você clica em <strong>Importar do Projeto</strong> no módulo Comercial NDS.
+              </p>
+            </div>
+            <div className="flex flex-col md:flex-row gap-4 items-start">
+              <div className="w-24 shrink-0 space-y-1.5">
+                <div className="relative w-20 h-20 rounded-md border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden">
+                  {priceDraft.photoUrl ? (
+                    <>
+                      <img src={priceDraft.photoUrl} alt="" className="w-full h-full object-contain p-0.5 bg-white" />
+                      <button
+                        type="button"
+                        onClick={() => setPriceDraft({ ...priceDraft, photoUrl: '' })}
+                        className="absolute top-0.5 right-0.5 bg-black/65 text-white rounded-full p-0.5 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </>
+                  ) : (
+                    <ImagePlus className="w-5 h-5 text-slate-300" />
+                  )}
+                </div>
+                <input
+                  ref={pricePhotoRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      const dataUrl = await compressImageFileToDataUrl(f, { maxDim: 280, quality: 0.8 });
+                      setPriceDraft((prev) => ({ ...prev, photoUrl: dataUrl }));
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => pricePhotoRef.current?.click()}
+                  className="w-20 text-[10px] font-medium text-[#0284C7] border border-sky-200 bg-sky-50/60 rounded py-1 cursor-pointer"
+                >
+                  Carregar Foto
+                </button>
+              </div>
+              <div className="flex-1 grid grid-cols-1 md:grid-cols-4 gap-3 w-full">
+                <div className="md:col-span-2">
+                  <Field label="Descrição exata do item *">
+                    <input
+                      required
+                      className={inputCls}
+                      placeholder="Ex.: Câmera IP Bullet Externa 4 MP — Referência"
+                      value={priceDraft.description}
+                      onChange={(e) => setPriceDraft({ ...priceDraft, description: e.target.value })}
+                    />
+                  </Field>
+                </div>
+                <Field label="Categoria">
+                  <select
+                    className={inputCls}
+                    value={priceDraft.category}
+                    onChange={(e) =>
+                      setPriceDraft({ ...priceDraft, category: e.target.value as CommercialLineItem['category'] })
+                    }
+                  >
+                    <option value="Equipamento">Equipamento</option>
+                    <option value="Cabeamento">Cabeamento</option>
+                    <option value="Infraestrutura">Infraestrutura</option>
+                    <option value="Instalação">Instalação</option>
+                    <option value="Mão de Obra">Mão de Obra</option>
+                  </select>
+                </Field>
+                <Field label="Unidade">
+                  <input
+                    className={inputCls}
+                    value={priceDraft.unit}
+                    onChange={(e) => setPriceDraft({ ...priceDraft, unit: e.target.value })}
+                  />
+                </Field>
+                <Field label="Custo Unitário (R$)">
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.01}
+                    className={`${inputCls} font-mono`}
+                    value={priceDraft.unitCost}
+                    onChange={(e) =>
+                      setPriceDraft({ ...priceDraft, unitCost: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                  />
+                </Field>
+                <div className="md:col-span-3">
+                  <Field label="Ou URL da Foto (opcional)">
+                    <input
+                      type="url"
+                      className={inputCls}
+                      placeholder="https://..."
+                      value={priceDraft.photoUrl.startsWith('data:') ? '' : priceDraft.photoUrl}
+                      onChange={(e) => setPriceDraft({ ...priceDraft, photoUrl: e.target.value })}
+                    />
+                  </Field>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button type="submit" className={btnPrimaryCls}>
+                <Plus className="w-4 h-4" />
+                {priceDraft.id ? 'Atualizar Preço' : 'Salvar Preço Base'}
+              </button>
+              {priceDraft.id ? (
+                <button
+                  type="button"
+                  className={btnSecondaryCls}
+                  onClick={() =>
+                    setPriceDraft({ category: 'Equipamento', description: '', unit: 'un', unitCost: 0, photoUrl: '' })
+                  }
+                >
+                  Cancelar Edição
+                </button>
+              ) : null}
+            </div>
+          </form>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            {priceCatalog.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-600">
+                Nenhum preço base cadastrado ainda. Você também pode salvar diretamente pelo botão de marcador em cada item do Comercial NDS.
+              </div>
+            ) : (
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <th className="py-2.5 px-3 font-semibold w-14">Foto</th>
+                    <th className="py-2.5 px-4 font-semibold">Descrição</th>
+                    <th className="py-2.5 px-4 font-semibold">Categoria</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Custo Unit.</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Ações</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {priceCatalog
+                    .filter((p) => !q || `${p.description} ${p.category}`.toLowerCase().includes(q))
+                    .map((p) => (
+                      <tr key={p.id}>
+                        <td className="py-2 px-3">
+                          <div className="w-9 h-9 rounded border border-slate-200 bg-white flex items-center justify-center overflow-hidden">
+                            {p.photoUrl ? (
+                              <img src={p.photoUrl} alt="" className="w-full h-full object-contain" />
+                            ) : (
+                              <span className="text-[9px] text-slate-300">—</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 font-medium text-[#0B1B34]">{p.description}</td>
+                        <td className="py-3 px-4 text-slate-600">{p.category} · {p.unit}</td>
+                        <td className="py-3 px-4 font-mono font-semibold text-right text-[#0B1B34] whitespace-nowrap">
+                          {formatBRL(p.unitCost)}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                          <button
+                            className="text-xs text-[#0284C7] hover:underline cursor-pointer"
+                            onClick={() =>
+                              setPriceDraft({
+                                id: p.id,
+                                category: p.category,
+                                description: p.description,
+                                unit: p.unit,
+                                unitCost: p.unitCost,
+                                photoUrl: p.photoUrl || '',
+                              })
+                            }
+                          >
+                            Editar
+                          </button>
+                          <button
+                            className="text-red-600 hover:text-red-800 p-1 cursor-pointer align-middle"
+                            onClick={() => onDeletePriceItem(p.id)}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      ) : null}
+
       {tab === 'proposals' ? (
         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
           {proposals.length === 0 ? (
@@ -436,7 +678,7 @@ export function DatabaseModule({
                   .filter((pr) => !q || `${pr.projectTitle} ${pr.clientName}`.toLowerCase().includes(q))
                   .map((pr) => (
                     <tr key={pr.id}>
-                      <td className="py-3 px-4 font-mono text-slate-500">{pr.createdAtIso.slice(0, 10)}</td>
+                      <td className="py-3 px-4 font-mono text-slate-500">{formatDateBR(pr.createdAtIso.slice(0, 10))}</td>
                       <td className="py-3 px-4 font-semibold text-[#0B1B34]">{pr.projectTitle}</td>
                       <td className="py-3 px-4 text-slate-600">{pr.clientName || '—'}</td>
                       <td className="py-3 px-4 text-slate-600 capitalize">{pr.planTier}</td>

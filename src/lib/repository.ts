@@ -13,6 +13,7 @@ import {
 import type {
   ClientRecord,
   EquipmentCatalogItem,
+  PriceCatalogItem,
   ProjectRecord,
   ProposalRecord,
 } from '../types/project';
@@ -24,6 +25,7 @@ const LOCAL_KEYS = {
   clients: 'nds_sd_clients_v1',
   equipment: 'nds_sd_equipment_v1',
   proposals: 'nds_sd_proposals_v1',
+  priceCatalog: 'nds_sd_price_catalog_v1',
 };
 
 function readLocal<T>(key: string, fallback: T): T {
@@ -329,5 +331,86 @@ export async function saveProposal(uid: string | null, proposal: ProposalRecord)
     return record;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function listPriceCatalog(uid: string | null): Promise<PriceCatalogItem[]> {
+  if (!uid) {
+    return readLocal<PriceCatalogItem[]>(LOCAL_KEYS.priceCatalog, []);
+  }
+  const path = 'priceCatalog';
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(250));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as PriceCatalogItem)
+      .sort((a, b) => a.description.localeCompare(b.description));
+  } catch (error) {
+    console.warn('Falha ao ler priceCatalog na nuvem, usando cache local:', error);
+    return readLocal<PriceCatalogItem[]>(LOCAL_KEYS.priceCatalog, []);
+  }
+}
+
+export async function savePriceCatalogItem(
+  uid: string | null,
+  item: PriceCatalogItem,
+  isCreate = false
+): Promise<PriceCatalogItem> {
+  const nowIso = new Date().toISOString();
+  const safeId = sanitizeId(item.id);
+  const record: PriceCatalogItem = {
+    ...item,
+    id: safeId,
+    ownerId: uid || 'local',
+    unitCost: Math.max(0, Number(item.unitCost) || 0),
+    createdAtIso: item.createdAtIso || nowIso,
+    updatedAtIso: nowIso,
+  };
+
+  // Always keep a fast local cache copy as well
+  const localExisting = readLocal<PriceCatalogItem[]>(LOCAL_KEYS.priceCatalog, []);
+  const localIdx = localExisting.findIndex((x) => x.id === safeId);
+  const localNext =
+    localIdx >= 0
+      ? localExisting.map((x, i) => (i === localIdx ? record : x))
+      : [record, ...localExisting];
+  writeLocal(LOCAL_KEYS.priceCatalog, localNext);
+
+  if (!uid) return record;
+
+  const path = `priceCatalog/${safeId}`;
+  try {
+    const clean = stripUndefined(record);
+    if (isCreate) {
+      await setDoc(doc(db, 'priceCatalog', safeId), {
+        ...clean,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const { id: _id, ownerId: _o, createdAtIso: _ci, ...mutable } = clean;
+      await updateDoc(doc(db, 'priceCatalog', safeId), {
+        ...mutable,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return record;
+  } catch (error) {
+    handleFirestoreError(error, isCreate ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+export async function removePriceCatalogItem(uid: string | null, id: string): Promise<void> {
+  const localExisting = readLocal<PriceCatalogItem[]>(LOCAL_KEYS.priceCatalog, []);
+  writeLocal(
+    LOCAL_KEYS.priceCatalog,
+    localExisting.filter((x) => x.id !== id)
+  );
+  if (!uid) return;
+  const path = `priceCatalog/${id}`;
+  try {
+    await deleteDoc(doc(db, 'priceCatalog', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

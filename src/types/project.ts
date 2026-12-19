@@ -192,25 +192,57 @@ export interface FloorPlanState {
   layers: FloorPlanLayers;
 }
 
+export interface CompanyProfile {
+  logoUrl: string;
+  legalName: string;
+  cnpj: string;
+  address: string;
+  phone: string;
+  website: string;
+  technicalLead: string;
+  footerPhrase: string;
+}
+
 export interface CommercialLineItem {
   id: string;
   category: 'Equipamento' | 'Cabeamento' | 'Infraestrutura' | 'Instalação' | 'Mão de Obra';
   description: string;
   unit: string;
   quantity: number;
-  unitPrice: number; // Always manually entered by the user; never invented!
+  unitPrice: number; // Always Custo Unitário (R$) manually entered or pulled from user's Price Catalog; never invented!
+  photoUrl?: string;
 }
 
 export interface CommercialConfig {
   selectedPlan: PlanTier;
+  applyMaterialMargin?: boolean;
   marginPercent: number;
   discountPercent: number;
   validityDays: number;
+  validityText?: string;
+  proposalRef?: string;
+  issueDate?: string; // ISO YYYY-MM-DD
+  executionDeadline?: string;
+  warrantyText?: string;
   paymentTerms: string;
   notes: string;
   items: CommercialLineItem[];
   installationCost: number;
   laborCost: number;
+  laborDuration?: string;
+  laborDescription?: string;
+}
+
+export interface PriceCatalogItem {
+  id: string;
+  ownerId: string;
+  category: CommercialLineItem['category'];
+  description: string;
+  unit: string;
+  unitCost: number;
+  photoUrl?: string;
+  createdAtIso: string;
+  updatedAtIso: string;
 }
 
 export interface ProjectRecord {

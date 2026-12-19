@@ -179,5 +179,39 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isVerified() && isValidId(proposalId) && existing().ownerId == request.auth.uid;
     }
+
+    function isValidPriceCatalogItem(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'category', 'description', 'unit', 'unitCost', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'category', 'description', 'unit', 'unitCost', 'photoUrl', 'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.ownerId == request.auth.uid
+        && data.category in ['Equipamento', 'Cabeamento', 'Infraestrutura', 'Instalação', 'Mão de Obra']
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 400
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20
+        && data.unitCost is number && data.unitCost >= 0
+        && isValidOptString(data, 'photoUrl', 350000)
+        && isValidOptString(data, 'createdAtIso', 40)
+        && isValidOptString(data, 'updatedAtIso', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // User Base Price Catalog (isolated per ownerId)
+    match /priceCatalog/{itemId} {
+      allow get: if isVerified() && isValidId(itemId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(itemId) && isValidPriceCatalogItem(incoming())
+        && incoming().id == itemId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(itemId) && isValidPriceCatalogItem(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'description', 'unit', 'unitCost', 'photoUrl', 'updatedAtIso', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(itemId) && existing().ownerId == request.auth.uid;
+    }
   }
 }

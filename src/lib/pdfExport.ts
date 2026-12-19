@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
-import type { ProjectCalculations } from '../engine/calculations';
-import type { PlanTier, ProjectRecord } from '../types/project';
+import { computeSaleUnitPrice, type ProjectCalculations } from '../engine/calculations';
+import type { CompanyProfile, PlanTier, ProjectRecord } from '../types/project';
+import { DEFAULT_COMPANY_PROFILE } from './companyStore';
 import {
   formatBRL,
   formatDateBR,
@@ -8,6 +9,7 @@ import {
   formatIntBR,
   formatNumberBR,
 } from './formatters';
+import { resolveImageForPdf } from './imageUtils';
 
 export { formatBRL };
 
@@ -450,114 +452,312 @@ const PLAN_LABELS: Record<PlanTier, { name: string; desc: string }> = {
   },
 };
 
-export function exportCommercialProposalPdf(
+export async function exportCommercialProposalPdf(
   project: ProjectRecord,
-  calc: ProjectCalculations
-): void {
+  calc: ProjectCalculations,
+  companyInput?: CompanyProfile
+): Promise<void> {
+  const company = companyInput || DEFAULT_COMPANY_PROFILE;
+  const comm = project.commercial;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pw = doc.internal.pageSize.getWidth();
-  const plan = PLAN_LABELS[project.commercial.selectedPlan];
+  const ph = doc.internal.pageSize.getHeight();
+  const plan = PLAN_LABELS[comm.selectedPlan];
 
+  const proposalRef = comm.proposalRef || '#NDS-0100';
+  const issueDateStr = formatDateBR(comm.issueDate || project.projectDate || new Date().toISOString().slice(0, 10));
+  const validityLabel = comm.validityText?.trim() || `${formatIntBR(comm.validityDays || 7)} dias corridos`;
+  const laborTotal = Math.max(0, comm.laborCost || 0) + Math.max(0, comm.installationCost || 0);
+
+  // Pre-resolve logo and item photos safely (CORS failures return null without crashing)
+  const [logoImg, ...itemImgs] = await Promise.all([
+    resolveImageForPdf(company.logoUrl),
+    ...comm.items.map((it) => resolveImageForPdf(it.photoUrl)),
+  ]);
+
+  const drawFooter = () => {
+    doc.setDrawColor(...BORDER);
+    doc.line(14, ph - 16, pw - 14, ph - 16);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...MUTED);
+    const leftLine = [company.address, company.phone, company.website].filter(Boolean).join('  ·  ');
+    if (leftLine) doc.text(leftLine, pw / 2, ph - 11.5, { align: 'center' });
+    doc.text(
+      company.footerPhrase || 'Inteligência que dimensiona. Engenharia que protege.',
+      pw / 2,
+      ph - 7.5,
+      { align: 'center' }
+    );
+  };
+
+  // Corporate header with logo & company info
   doc.setFillColor(...NAVY);
-  doc.rect(0, 0, pw, 48, 'F');
+  doc.rect(0, 0, pw, 42, 'F');
   doc.setFillColor(...TECH);
-  doc.rect(0, 48, pw, 2.5, 'F');
+  doc.rect(0, 42, pw, 2.2, 'F');
 
+  let textStartX = 14;
+  if (logoImg) {
+    try {
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(14, 9, 26, 22, 1.5, 1.5, 'F');
+      doc.addImage(logoImg.dataUrl, logoImg.format, 15.5, 10.5, 23, 19, undefined, 'FAST');
+      textStartX = 45;
+    } catch {
+      textStartX = 14;
+    }
+  }
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14.5);
+  doc.text(company.legalName || 'NDS CFTV Digital', textStartX, 18);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(203, 213, 225);
+  if (company.cnpj) doc.text(`CNPJ: ${company.cnpj}`, textStartX, 24);
+  doc.setTextColor(125, 211, 252);
+  doc.text([company.phone, company.website].filter(Boolean).join('  ·  '), textStartX, company.cnpj ? 29.5 : 24.5);
+
+  // Proposal REF & Date right-aligned
   doc.setTextColor(148, 163, 184);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.text('NDS CFTV DIGITAL  ·  PROPOSTA COMERCIAL', 14, 18);
+  doc.setFontSize(7.5);
+  doc.text('PROPOSTA COMERCIAL', pw - 14, 15, { align: 'right' });
   doc.setTextColor(255, 255, 255);
-  doc.setFontSize(22);
-  doc.text('NDS SMART DESIGN', 14, 30);
+  doc.setFontSize(13);
+  doc.text(proposalRef, pw - 14, 22.5, { align: 'right' });
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10.5);
+  doc.setFontSize(8);
   doc.setTextColor(203, 213, 225);
-  doc.text(plan.name, 14, 40);
+  doc.text(`Emissão: ${issueDateStr}`, pw - 14, 29, { align: 'right' });
+  doc.text(plan.name, pw - 14, 34.5, { align: 'right' });
 
-  let y = 62;
+  let y = 54;
   y = drawKeyValueRow(doc, y, [
     ['Cliente', project.clientName || '—'],
     ['Empresa', project.companyName || '—'],
-    ['Data', formatDateBR(project.projectDate || new Date().toISOString().slice(0, 10))],
-    ['Validade', `${formatIntBR(project.commercial.validityDays)} dias`],
+    ['Projeto', project.projectTitle || '—'],
+    ['Validade', validityLabel],
   ]);
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(...SLATE_TEXT);
-  doc.text(doc.splitTextToSize(`Escopo do Serviço: ${plan.desc}`, pw - 28), 14, y + 2);
-  y += 16;
+  if (project.address) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(...MUTED);
+    doc.text(`Local da instalação: ${project.address}`, 14, y - 1);
+    y += 6;
+  }
 
-  y = sectionTitle(doc, y, '01', 'Composição de Itens e Custos Informados');
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.3);
+  doc.setTextColor(...SLATE_TEXT);
+  const scopeLines = doc.splitTextToSize(`Escopo: ${plan.desc}`, pw - 28);
+  doc.text(scopeLines, 14, y + 1);
+  y += scopeLines.length * 4 + 7;
+
+  // 01 — Items Table (SALE PRICES ONLY — internal cost and margin are never shown!)
+  y = sectionTitle(doc, y, '01', 'Equipamentos e Materiais');
+  const headerH = 7;
   doc.setFillColor(241, 245, 249);
-  doc.rect(14, y - 4, pw - 28, 7, 'F');
+  doc.rect(14, y - 4, pw - 28, headerH, 'F');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(...NAVY);
-  doc.text('Descrição', 16, y + 0.8);
-  doc.text('Qtd', 118, y + 0.8);
-  doc.text('Unitário (R$)', 140, y + 0.8);
-  doc.text('Subtotal (R$)', 170, y + 0.8);
-  y += 6;
+  doc.text('Foto', 16, y + 0.8);
+  doc.text('Descrição', 32, y + 0.8);
+  doc.text('Qtd', 124, y + 0.8, { align: 'center' });
+  doc.text('Unitário (R$)', 158, y + 0.8, { align: 'right' });
+  doc.text('Total (R$)', pw - 16, y + 0.8, { align: 'right' });
+  y += 6.5;
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
-  project.commercial.items.forEach((it) => {
-    if (y > 235) {
+  comm.items.forEach((it, idx) => {
+    const descLines = doc.splitTextToSize(it.description || '—', 84).slice(0, 3);
+    const hasImg = Boolean(itemImgs[idx]);
+    const rowH = Math.max(hasImg ? 13 : 8.5, descLines.length * 3.8 + 4);
+    if (y + rowH > ph - 30) {
+      drawFooter();
       doc.addPage();
-      y = 24;
+      y = 20;
     }
-    const sub = Math.max(0, it.quantity) * Math.max(0, it.unitPrice);
+
+    const img = itemImgs[idx];
+    if (img) {
+      try {
+        doc.setDrawColor(...BORDER);
+        doc.rect(15.5, y - 1, 12, 11);
+        doc.addImage(img.dataUrl, img.format, 16, y - 0.5, 11, 10, undefined, 'FAST');
+      } catch {
+        // Ignore bad image gracefully
+      }
+    } else {
+      doc.setFontSize(7);
+      doc.setTextColor(...MUTED);
+      doc.text('—', 21.5, y + 4.5, { align: 'center' });
+    }
+
+    const saleUnit = computeSaleUnitPrice(it.unitPrice, comm);
+    const saleTotal = Math.max(0, it.quantity) * saleUnit;
+    const midY = y + (hasImg ? 5 : 3.2);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.6);
     doc.setTextColor(...SLATE_TEXT);
-    doc.text(doc.splitTextToSize(it.description, 98)[0], 16, y);
-    doc.text(`${it.quantity} ${it.unit}`, 118, y);
-    doc.text(formatBRL(it.unitPrice), 140, y);
-    doc.text(formatBRL(sub), 170, y);
+    doc.text(descLines, 32, y + 3);
+    doc.text(`${it.quantity} ${it.unit}`, 124, midY, { align: 'center' });
+    doc.text(formatBRL(saleUnit), 158, midY, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...NAVY);
+    doc.text(formatBRL(saleTotal), pw - 16, midY, { align: 'right' });
+
+    y += rowH;
     doc.setDrawColor(...BORDER);
-    doc.line(14, y + 2, pw - 14, y + 2);
-    y += 5.8;
+    doc.line(14, y - 1, pw - 14, y - 1);
   });
 
-  y += 8;
-  const summary: [string, string][] = [
-    ['Subtotal Equipamentos / Materiais', formatBRL(calc.commercial.equipmentSubtotal)],
-    ['Custos de Instalação', formatBRL(project.commercial.installationCost)],
-    ['Mão de Obra Técnica', formatBRL(project.commercial.laborCost)],
-    ['Custo Base Total', formatBRL(calc.commercial.baseCost)],
-    [`Margem Comercial (${formatNumberBR(project.commercial.marginPercent, 1)}%)`, formatBRL(calc.commercial.marginValue)],
-    [`Desconto (${formatNumberBR(project.commercial.discountPercent, 1)}%)`, `- ${formatBRL(calc.commercial.discountValue)}`],
-  ];
-  summary.forEach(([k, v]) => {
-    doc.setFont('helvetica', 'normal');
+  // 02 — Dedicated Labor & Installation Block
+  if (laborTotal > 0 || comm.laborDuration || comm.laborDescription) {
+    y += 5;
+    if (y > ph - 60) {
+      drawFooter();
+      doc.addPage();
+      y = 20;
+    }
+    const laborDescLines = comm.laborDescription
+      ? doc.splitTextToSize(comm.laborDescription, pw - 36)
+      : [];
+    const blockH = 17 + (comm.laborDuration ? 5 : 0) + laborDescLines.length * 4;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(...BORDER);
+    doc.roundedRect(14, y, pw - 28, blockH, 2, 2, 'FD');
+    doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
+    doc.setTextColor(...NAVY);
+    doc.text('MÃO DE OBRA & INSTALAÇÃO', 18, y + 7);
+    doc.text(formatBRL(laborTotal), pw - 18, y + 7, { align: 'right' });
+    let ly = y + 13;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(...SLATE_TEXT);
+    if (comm.laborDuration) {
+      doc.text(`Prazo / duração estimada: ${comm.laborDuration}`, 18, ly);
+      ly += 5;
+    }
+    if (laborDescLines.length > 0) {
+      doc.setTextColor(...MUTED);
+      doc.text(laborDescLines, 18, ly);
+    }
+    y += blockH + 6;
+  } else {
+    y += 6;
+  }
+
+  // Totals & Highlighted Final Proposal Value
+  if (y > ph - 95) {
+    drawFooter();
+    doc.addPage();
+    y = 22;
+  }
+  const summaryRows: [string, string][] = [
+    ['Subtotal Equipamentos e Materiais', formatBRL(calc.commercial.equipmentSubtotal)],
+  ];
+  if (laborTotal > 0) summaryRows.push(['Mão de Obra & Instalação', formatBRL(laborTotal)]);
+  if (comm.discountPercent > 0) {
+    summaryRows.push([
+      `Desconto Comercial (${formatNumberBR(comm.discountPercent, 1)}%)`,
+      `- ${formatBRL(calc.commercial.discountValue)}`,
+    ]);
+  }
+  summaryRows.forEach(([k, v]) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.8);
     doc.setTextColor(...MUTED);
-    doc.text(k, 112, y);
+    doc.text(k, 100, y);
     doc.setTextColor(...SLATE_TEXT);
     doc.text(v, pw - 14, y, { align: 'right' });
     y += 6;
   });
 
+  y += 2;
   doc.setFillColor(...NAVY);
-  doc.roundedRect(110, y + 1, pw - 124, 13, 2, 2, 'F');
+  doc.roundedRect(96, y, pw - 110, 18, 2.5, 2.5, 'F');
+  doc.setTextColor(125, 211, 252);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.text('VALOR TOTAL DA PROPOSTA', 102, y + 6.5);
   doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.text('VALOR FINAL', 116, y + 9);
-  doc.text(formatBRL(calc.commercial.finalPrice), pw - 18, y + 9, { align: 'right' });
-
-  y += 28;
-  doc.setTextColor(...NAVY);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.text('Condições Comerciais e Observações', 14, y);
+  doc.setFontSize(13.5);
+  doc.text(formatBRL(calc.commercial.finalPrice), pw - 18, y + 12.2, { align: 'right' });
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...SLATE_TEXT);
-  doc.text(`Pagamento: ${project.commercial.paymentTerms}`, 14, y + 6);
-  doc.text(doc.splitTextToSize(project.commercial.notes || '', pw - 28), 14, y + 12);
+  doc.setFontSize(7);
+  doc.setTextColor(203, 213, 225);
+  doc.text(`Validade: ${validityLabel}`, 102, y + 13.5);
+  y += 26;
 
-  doc.save(`NDS-Proposta-${project.projectTitle.replace(/\s+/g, '-')}.pdf`);
+  // Conditions, Deadlines, Warranty & Signatures (never split across pages)
+  const notesLines = comm.notes ? doc.splitTextToSize(comm.notes, pw - 28) : [];
+  const bottomBlockNeeded = 68 + notesLines.length * 4;
+  if (y + bottomBlockNeeded > ph - 20) {
+    drawFooter();
+    doc.addPage();
+    y = 22;
+  }
+
+  y = sectionTitle(doc, y, '02', 'Condições, Prazos e Garantias');
+  y = drawKeyValueRow(doc, y, [
+    ['Validade', validityLabel],
+    ['Prazo de Execução', comm.executionDeadline || 'A combinar'],
+    ['Garantia', comm.warrantyText || '12 meses para equipamentos'],
+  ]);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  doc.setTextColor(...NAVY);
+  doc.text('Formas de Pagamento:', 14, y);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(...SLATE_TEXT);
+  const payLines = doc.splitTextToSize(comm.paymentTerms || '—', pw - 64);
+  doc.text(payLines, 50, y);
+  y += Math.max(6, payLines.length * 4.2) + 2;
+
+  if (notesLines.length > 0) {
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...NAVY);
+    doc.text('Observações:', 14, y);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(...SLATE_TEXT);
+    doc.text(notesLines, 14, y + 4.5);
+    y += notesLines.length * 4 + 10;
+  } else {
+    y += 6;
+  }
+
+  // Signature Boxes
+  const sigY = Math.max(y + 10, ph - 52);
+  const boxW = (pw - 44) / 2;
+  doc.setDrawColor(148, 163, 184);
+  doc.line(16, sigY + 12, 16 + boxW, sigY + 12);
+  doc.line(28 + boxW, sigY + 12, 28 + boxW * 2, sigY + 12);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(...NAVY);
+  doc.text('Assinatura do Cliente', 16 + boxW / 2, sigY + 17, { align: 'center' });
+  doc.text('Assinatura da Empresa', 28 + boxW * 1.5, sigY + 17, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  doc.setTextColor(...MUTED);
+  doc.text(project.clientName || 'Aceite da proposta comercial', 16 + boxW / 2, sigY + 21.5, { align: 'center' });
+  doc.text(
+    company.technicalLead || project.technicalLead || company.legalName || 'NDS CFTV Digital',
+    28 + boxW * 1.5,
+    sigY + 21.5,
+    { align: 'center' }
+  );
+
+  drawFooter();
+  doc.save(`NDS-Proposta-${proposalRef.replace(/[^a-zA-Z0-9_-]/g, '')}-${project.projectTitle.replace(/\s+/g, '-')}.pdf`);
 }
 
 export async function exportFloorPlanPdf(
