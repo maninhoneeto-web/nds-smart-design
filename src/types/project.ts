@@ -105,6 +105,15 @@ export interface StorageConfig {
   filesystemOverheadPercent: number;
 }
 
+export type FloorRoomType =
+  | 'comum'
+  | 'tecnica'
+  | 'escritorio'
+  | 'externa'
+  | 'estacionamento'
+  | 'circulacao'
+  | 'deposito';
+
 export interface FloorWall {
   id: string;
   x1: number;
@@ -113,6 +122,8 @@ export interface FloorWall {
   y2: number;
   kind: 'wall' | 'room';
   label?: string;
+  color?: string;
+  roomType?: FloorRoomType;
 }
 
 export interface FloorNode {
@@ -150,6 +161,9 @@ export interface FloorTextNote {
   x: number;
   y: number;
   text: string;
+  rotationDeg?: number;
+  fontSize?: number;
+  color?: string;
 }
 
 export interface FloorPlanLayers {
@@ -169,6 +183,7 @@ export interface FloorPlanState {
   scaleMetersPerPx: number | null; // null = not yet calibrated
   gridSizePx: number;
   snapToGrid: boolean;
+  orthoLock?: boolean;
   backgroundFileName?: string;
   walls: FloorWall[];
   nodes: FloorNode[];

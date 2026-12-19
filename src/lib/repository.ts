@@ -74,6 +74,23 @@ export async function listProjects(uid: string | null): Promise<ProjectRecord[]>
   }
 }
 
+export function saveProjectLocal(project: ProjectRecord): ProjectRecord {
+  const nowIso = new Date().toISOString();
+  const safeId = sanitizeId(project.id);
+  const record: ProjectRecord = {
+    ...project,
+    id: safeId,
+    ownerId: project.ownerId || 'local',
+    createdAtIso: project.createdAtIso || nowIso,
+    updatedAtIso: nowIso,
+  };
+  const existing = readLocal<ProjectRecord[]>(LOCAL_KEYS.projects, []);
+  const idx = existing.findIndex((p) => p.id === safeId);
+  const next = idx >= 0 ? existing.map((p, i) => (i === idx ? record : p)) : [record, ...existing];
+  writeLocal(LOCAL_KEYS.projects, next);
+  return record;
+}
+
 export async function saveProject(uid: string | null, project: ProjectRecord, isCreate = false): Promise<ProjectRecord> {
   const nowIso = new Date().toISOString();
   const safeId = sanitizeId(project.id);

@@ -1,22 +1,31 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Cable,
   Camera,
+  Copy,
   FileDown,
+  FilePlus2,
   Grid,
   Hand,
   Layers,
+  Maximize2,
+  Minimize2,
   Minus,
   MousePointer2,
   Network,
   Plus,
+  Redo2,
   RefreshCw,
   Ruler,
+  Scan,
   Server,
   Square,
   Trash2,
   Type,
+  Undo2,
   Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -38,6 +47,8 @@ import type {
   FloorNode,
   FloorPlanLayers,
   FloorPlanState,
+  FloorRoomType,
+  FloorTextNote,
   FloorWall,
   ProjectRecord,
 } from '../../types/project';
@@ -58,9 +69,28 @@ type ToolId =
   | 'measure'
   | 'text';
 
+type RoomCorner = 'nw' | 'ne' | 'sw' | 'se';
+
 interface Pt {
   x: number;
   y: number;
+}
+
+const ROOM_PRESETS: { id: FloorRoomType; label: string; color: string; stroke: string }[] = [
+  { id: 'comum', label: 'Ambiente Comum', color: '#F1F5F9', stroke: '#334155' },
+  { id: 'tecnica', label: 'Área Técnica / CPD', color: '#DBEAFE', stroke: '#1D4ED8' },
+  { id: 'escritorio', label: 'Escritório / Adm', color: '#E0F2FE', stroke: '#0369A1' },
+  { id: 'circulacao', label: 'Circulação / Hall', color: '#F8FAFC', stroke: '#475569' },
+  { id: 'deposito', label: 'Depósito / Estoque', color: '#FEF3C7', stroke: '#B45309' },
+  { id: 'estacionamento', label: 'Estacionamento / Pátio', color: '#E2E8F0', stroke: '#334155' },
+  { id: 'externa', label: 'Área Externa', color: '#DCFCE7', stroke: '#15803D' },
+];
+
+const DEFAULT_BLANK_PX_PER_M = 40; // Crisp integer grid: 0.5 m = 20 px, 1.0 m = 40 px
+const MAX_HISTORY = 40;
+
+function getRoomPreset(type?: FloorRoomType) {
+  return ROOM_PRESETS.find((r) => r.id === type) || ROOM_PRESETS[0];
 }
 
 // Compute ray-segment intersection distance t along ray (ox,oy)+t*(dx,dy)
@@ -112,7 +142,7 @@ function buildFovPath(
   wallSegs: { x1: number; y1: number; x2: number; y2: number }[]
 ): { path: string; handleX: number; handleY: number; radiusPx: number } {
   const pxPerM = scaleMetersPerPx && scaleMetersPerPx > 0 ? 1 / scaleMetersPerPx : 25;
-  const radiusPx = Math.max(30, Math.min(480, (node.fovRangeM || 14) * pxPerM));
+  const radiusPx = Math.max(30, Math.min(640, (node.fovRangeM || 14) * pxPerM));
   const halfAngle = Math.min(180, Math.max(8, (node.fovAngleDeg || 85) / 2));
   const startRad = ((node.rotationDeg - halfAngle) * Math.PI) / 180;
   const endRad = ((node.rotationDeg + halfAngle) * Math.PI) / 180;
@@ -164,6 +194,17 @@ function calcCableMeters(
   return Number((lengthPx * mPerPx + verticalDropM * 2 + terminationAllowanceM * 2).toFixed(1));
 }
 
+function applySlack(baseMeters: number, slackPercent: number): number {
+  const factor = 1 + Math.max(0, slackPercent || 0) / 100;
+  return Number((baseMeters * factor).toFixed(1));
+}
+
+function applyOrthoLock(origin: Pt, target: Pt): Pt {
+  const dx = Math.abs(target.x - origin.x);
+  const dy = Math.abs(target.y - origin.y);
+  return dx >= dy ? { x: target.x, y: origin.y } : { x: origin.x, y: target.y };
+}
+
 function nextCode(nodes: FloorNode[], prefix: string): string {
   const nums = nodes
     .map((n) => {
@@ -175,32 +216,62 @@ function nextCode(nodes: FloorNode[], prefix: string): string {
   return `${prefix}-${String(next).padStart(2, '0')}`;
 }
 
+function parseLocalePositive(value: string): number | null {
+  const n = Number(value.replace(',', '.').trim());
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function cloneFp(fp: FloorPlanState): FloorPlanState {
+  return JSON.parse(JSON.stringify(fp)) as FloorPlanState;
+}
+
 export function SmartPlanModule({
   project,
   onChangeFloorPlan,
   onSyncProjectFromPlan,
+  onChangeSlackPercent,
 }: {
   project: ProjectRecord;
   onChangeFloorPlan: (next: FloorPlanState) => void;
   onSyncProjectFromPlan: () => void;
+  onChangeSlackPercent?: (slackPercent: number) => void;
 }) {
   const fp = project.floorPlan;
+  const mPerPx = fp.scaleMetersPerPx && fp.scaleMetersPerPx > 0 ? fp.scaleMetersPerPx : 0.04;
+  const pxPerM = 1 / mPerPx;
+  const slackPercent = Math.max(0, project.cabling.slackPercent || 0);
+
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [tool, setTool] = useState<ToolId>('select');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedCableId, setSelectedCableId] = useState<string | null>(null);
   const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
+  const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Pt>({ x: 0, y: 0 });
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [bgDataUrl, setBgDataUrl] = useState<string | null>(null);
   const [importingBg, setImportingBg] = useState(false);
+  const [shiftPressed, setShiftPressed] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
 
   const [cableColor, setCableColor] = useState(CABLE_COLORS[0].value);
   const [cableCategory, setCableCategory] = useState<CableCategory | 'Fibra Óptica'>(project.cabling.category);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  // Blank floor plan modal
+  const [blankModalOpen, setBlankModalOpen] = useState(false);
+  const [blankWidthM, setBlankWidthM] = useState('20');
+  const [blankHeightM, setBlankHeightM] = useState('12');
+  const [blankGridM, setBlankGridM] = useState<'0.5' | '1'>('1');
+
+  // Resize floor plan inputs (in meters)
+  const [planWidthInput, setPlanWidthInput] = useState(() => formatNumberBR(fp.width * mPerPx, 1));
+  const [planHeightInput, setPlanHeightInput] = useState(() => formatNumberBR(fp.height * mPerPx, 1));
 
   // Interactive draft states
   const [draftStart, setDraftStart] = useState<Pt | null>(null);
@@ -211,19 +282,81 @@ export function SmartPlanModule({
   const [scaleMetersInput, setScaleMetersInput] = useState('5');
   const [measurePts, setMeasurePts] = useState<Pt[]>([]);
   const [roomLabelInput, setRoomLabelInput] = useState('Sala');
+  const [roomTypeInput, setRoomTypeInput] = useState<FloorRoomType>('comum');
   const [textDraft, setTextDraft] = useState('');
+
+  // Undo / Redo stacks (isolated per project.id)
+  const [undoStack, setUndoStack] = useState<FloorPlanState[]>([]);
+  const [redoStack, setRedoStack] = useState<FloorPlanState[]>([]);
+  const dragSnapshotRef = useRef<FloorPlanState | null>(null);
+  const dragMovedRef = useRef(false);
 
   // Dragging refs
   const dragNodeRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
   const rotateNodeRef = useRef<{ id: string } | null>(null);
+  const dragWallRef = useRef<{
+    id: string;
+    mode: 'move' | 'p1' | 'p2' | RoomCorner;
+    startSvg: Pt;
+    orig: FloorWall;
+  } | null>(null);
+  const dragTextRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
   const panStartRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
 
   // Pending camera from tray to place on click
   const [pendingTrayGroupId, setPendingTrayGroupId] = useState<string | null>(null);
 
+  const showToast = useCallback((msg: string) => {
+    setStatusNotice(msg);
+    window.setTimeout(() => setStatusNotice((prev) => (prev === msg ? null : prev)), 3500);
+  }, []);
+
+  const fitToView = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  // Sync dimension inputs when floor plan dimensions or scale change
+  useEffect(() => {
+    setPlanWidthInput(formatNumberBR(fp.width * mPerPx, 1));
+    setPlanHeightInput(formatNumberBR(fp.height * mPerPx, 1));
+  }, [fp.width, fp.height, mPerPx]);
+
+  // Strict isolation whenever switching active project
+  useEffect(() => {
+    setSelectedNodeId(null);
+    setSelectedCableId(null);
+    setSelectedWallId(null);
+    setSelectedTextId(null);
+    setDraftStart(null);
+    setDraftCablePts([]);
+    setDraftCableFromId(null);
+    setScalePoints([]);
+    setMeasurePts([]);
+    setPendingTrayGroupId(null);
+    setUndoStack([]);
+    setRedoStack([]);
+    setBlankModalOpen(false);
+    setCableCategory(project.cabling.category);
+    setTool('select');
+    setPan({ x: 0, y: 0 });
+    setZoom(1);
+    const timer = window.setTimeout(() => fitToView(), 40);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id]);
+
+  // Re-fit smoothly when toggling fullscreen
+  useEffect(() => {
+    const timer = window.setTimeout(() => fitToView(), 60);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFullscreen]);
+
   // Load persisted background image for current project from IndexedDB
   useEffect(() => {
     let active = true;
+    setBgDataUrl(null);
     loadFloorPlanBackground(project.id).then((url) => {
       if (active) setBgDataUrl(url);
     });
@@ -232,58 +365,211 @@ export function SmartPlanModule({
     };
   }, [project.id]);
 
+  const commitFloorPlan = useCallback(
+    (next: FloorPlanState) => {
+      setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), cloneFp(fp)]);
+      setRedoStack([]);
+      onChangeFloorPlan(next);
+    },
+    [fp, onChangeFloorPlan]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), cloneFp(fp)]);
+    onChangeFloorPlan(previous);
+    showToast('Ação desfeita.');
+  }, [fp, onChangeFloorPlan, showToast, undoStack]);
+
+  const handleRedo = useCallback(() => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), cloneFp(fp)]);
+    onChangeFloorPlan(next);
+    showToast('Ação refeita.');
+  }, [fp, onChangeFloorPlan, redoStack, showToast]);
+
+  const snap = useCallback(
+    (pt: Pt): Pt => {
+      if (!fp.snapToGrid) return { x: Math.round(pt.x), y: Math.round(pt.y) };
+      const g = fp.gridSizePx || 25;
+      return { x: Math.round(pt.x / g) * g, y: Math.round(pt.y / g) * g };
+    },
+    [fp.gridSizePx, fp.snapToGrid]
+  );
+
+  const handleDeleteSelected = useCallback(() => {
+    if (selectedNodeId) {
+      commitFloorPlan({
+        ...fp,
+        nodes: fp.nodes.filter((n) => n.id !== selectedNodeId),
+        cables: fp.cables.filter((c) => c.fromNodeId !== selectedNodeId && c.toNodeId !== selectedNodeId),
+      });
+      setSelectedNodeId(null);
+      return true;
+    }
+    if (selectedCableId) {
+      commitFloorPlan({ ...fp, cables: fp.cables.filter((c) => c.id !== selectedCableId) });
+      setSelectedCableId(null);
+      return true;
+    }
+    if (selectedWallId) {
+      commitFloorPlan({ ...fp, walls: fp.walls.filter((w) => w.id !== selectedWallId) });
+      setSelectedWallId(null);
+      return true;
+    }
+    if (selectedTextId) {
+      commitFloorPlan({ ...fp, texts: fp.texts.filter((t) => t.id !== selectedTextId) });
+      setSelectedTextId(null);
+      return true;
+    }
+    return false;
+  }, [commitFloorPlan, fp, selectedCableId, selectedNodeId, selectedTextId, selectedWallId]);
+
+  const handleDuplicateSelected = useCallback(() => {
+    const offset = fp.gridSizePx || 25;
+    if (selectedNodeId) {
+      const orig = fp.nodes.find((n) => n.id === selectedNodeId);
+      if (!orig) return;
+      const prefix =
+        orig.type === 'camera'
+          ? 'CAM'
+          : orig.type === 'switch'
+          ? 'SW'
+          : orig.type === 'rack'
+          ? 'RACK'
+          : orig.type === 'nvr'
+          ? 'NVR'
+          : 'PT';
+      const copy: FloorNode = {
+        ...orig,
+        id: makeId('node'),
+        code: nextCode(fp.nodes, prefix),
+        x: orig.x + offset,
+        y: orig.y + offset,
+        label: `${orig.label} (Cópia)`,
+      };
+      commitFloorPlan({ ...fp, nodes: [...fp.nodes, copy] });
+      setSelectedNodeId(copy.id);
+      showToast(`${copy.code} duplicado.`);
+      return;
+    }
+    if (selectedWallId) {
+      const orig = fp.walls.find((w) => w.id === selectedWallId);
+      if (!orig) return;
+      const copy: FloorWall = {
+        ...orig,
+        id: makeId('w'),
+        x1: orig.x1 + offset,
+        y1: orig.y1 + offset,
+        x2: orig.x2 + offset,
+        y2: orig.y2 + offset,
+        label: orig.label ? `${orig.label} (Cópia)` : undefined,
+      };
+      commitFloorPlan({ ...fp, walls: [...fp.walls, copy] });
+      setSelectedWallId(copy.id);
+      showToast(copy.kind === 'room' ? 'Ambiente duplicado.' : 'Parede duplicada.');
+      return;
+    }
+    if (selectedTextId) {
+      const orig = fp.texts.find((t) => t.id === selectedTextId);
+      if (!orig) return;
+      const copy: FloorTextNote = {
+        ...orig,
+        id: makeId('txt'),
+        x: orig.x + offset,
+        y: orig.y + offset,
+      };
+      commitFloorPlan({ ...fp, texts: [...fp.texts, copy] });
+      setSelectedTextId(copy.id);
+      showToast('Texto duplicado.');
+    }
+  }, [commitFloorPlan, fp, selectedNodeId, selectedTextId, selectedWallId, showToast]);
+
   // Keyboard shortcuts
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setShiftPressed(true);
+      if (e.key === ' ' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement)) {
+        setSpacePressed(true);
+      }
+
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
         return;
       }
+
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (mod && key === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (mod && key === 'd') {
+        e.preventDefault();
+        handleDuplicateSelected();
+        return;
+      }
       if (e.key === 'Escape') {
-        setTool('select');
-        setDraftStart(null);
-        setDraftCablePts([]);
-        setDraftCableFromId(null);
-        setScalePoints([]);
-        setMeasurePts([]);
-        setPendingTrayGroupId(null);
-      } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedNodeId) {
-          onChangeFloorPlan({
-            ...fp,
-            nodes: fp.nodes.filter((n) => n.id !== selectedNodeId),
-            cables: fp.cables.filter((c) => c.fromNodeId !== selectedNodeId && c.toNodeId !== selectedNodeId),
-          });
-          setSelectedNodeId(null);
-        } else if (selectedCableId) {
-          onChangeFloorPlan({ ...fp, cables: fp.cables.filter((c) => c.id !== selectedCableId) });
-          setSelectedCableId(null);
-        } else if (selectedWallId) {
-          onChangeFloorPlan({ ...fp, walls: fp.walls.filter((w) => w.id !== selectedWallId) });
-          setSelectedWallId(null);
+        if (draftStart || draftCablePts.length > 0 || scalePoints.length > 0 || measurePts.length > 0 || tool !== 'select') {
+          setTool('select');
+          setDraftStart(null);
+          setDraftCablePts([]);
+          setDraftCableFromId(null);
+          setScalePoints([]);
+          setMeasurePts([]);
+          setPendingTrayGroupId(null);
+        } else if (isFullscreen) {
+          setIsFullscreen(false);
+        }
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (handleDeleteSelected()) {
+          e.preventDefault();
         }
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [fp, onChangeFloorPlan, selectedCableId, selectedNodeId, selectedWallId]);
-
-  const showToast = (msg: string) => {
-    setStatusNotice(msg);
-    setTimeout(() => setStatusNotice((prev) => (prev === msg ? null : prev)), 3500);
-  };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setShiftPressed(false);
+      if (e.key === ' ') setSpacePressed(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [
+    draftCablePts.length,
+    draftStart,
+    handleDeleteSelected,
+    handleDuplicateSelected,
+    handleRedo,
+    handleUndo,
+    isFullscreen,
+    measurePts.length,
+    scalePoints.length,
+    tool,
+  ]);
 
   const wallSegs = useMemo(() => getWallSegments(fp.walls), [fp.walls]);
-
-  const snap = (pt: Pt): Pt => {
-    if (!fp.snapToGrid) return { x: Math.round(pt.x), y: Math.round(pt.y) };
-    const g = fp.gridSizePx || 25;
-    return { x: Math.round(pt.x / g) * g, y: Math.round(pt.y / g) * g };
-  };
 
   const clientToSvg = (clientX: number, clientY: number): Pt => {
     const svg = svgRef.current;
     if (!svg) return { x: 0, y: 0 };
     const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
     const scaleX = fp.width / rect.width;
     const scaleY = fp.height / rect.height;
     return {
@@ -313,6 +599,130 @@ export function SmartPlanModule({
 
   const selectedNode = fp.nodes.find((n) => n.id === selectedNodeId) || null;
   const selectedCable = fp.cables.find((c) => c.id === selectedCableId) || null;
+  const selectedWall = fp.walls.find((w) => w.id === selectedWallId) || null;
+  const selectedText = fp.texts.find((t) => t.id === selectedTextId) || null;
+
+  const camNodes = useMemo(() => fp.nodes.filter((n) => n.type === 'camera'), [fp.nodes]);
+  const swNodes = useMemo(() => fp.nodes.filter((n) => n.type === 'switch'), [fp.nodes]);
+  const infraTargets = useMemo(
+    () => fp.nodes.filter((n) => n.type === 'switch' || n.type === 'rack' || n.type === 'nvr'),
+    [fp.nodes]
+  );
+
+  // Automatic real vs. estimated orthogonal distance per camera to its switch/rack
+  const cameraLinkSummaries = useMemo(() => {
+    return camNodes.map((cam) => {
+      const drawn = fp.cables.find(
+        (c) =>
+          (c.fromNodeId === cam.id && infraTargets.some((t) => t.id === c.toNodeId)) ||
+          (c.toNodeId === cam.id && infraTargets.some((t) => t.id === c.fromNodeId))
+      );
+      if (drawn) {
+        const targetId = drawn.fromNodeId === cam.id ? drawn.toNodeId : drawn.fromNodeId;
+        const targetNode = fp.nodes.find((n) => n.id === targetId);
+        const withSlackM =
+          drawn.category === 'Fibra Óptica'
+            ? drawn.estimatedLengthM
+            : applySlack(drawn.estimatedLengthM, slackPercent);
+        return {
+          cam,
+          targetNode: targetNode || null,
+          source: 'drawn' as const,
+          isFiber: drawn.category === 'Fibra Óptica',
+          baseM: drawn.estimatedLengthM,
+          withSlackM,
+          warn90: drawn.category !== 'Fibra Óptica' && withSlackM > CABLE_PERMANENT_LIMIT_M,
+          crit100: drawn.category !== 'Fibra Óptica' && withSlackM > CABLE_CHANNEL_LIMIT_M,
+          routePts: drawn.points,
+        };
+      }
+
+      // Match associated switch node (by index/code or nearest switch/rack)
+      let target: FloorNode | null = null;
+      if (cam.switchId) {
+        const swIdx = project.switches.findIndex((s) => s.id === cam.switchId);
+        if (swIdx >= 0 && swNodes[swIdx]) target = swNodes[swIdx];
+      }
+      if (!target && infraTargets.length > 0) {
+        target = infraTargets.reduce((best, cur) => {
+          const dBest = Math.abs(best.x - cam.x) + Math.abs(best.y - cam.y);
+          const dCur = Math.abs(cur.x - cam.x) + Math.abs(cur.y - cam.y);
+          return dCur < dBest ? cur : best;
+        });
+      }
+
+      if (!target) {
+        return {
+          cam,
+          targetNode: null,
+          source: 'none' as const,
+          isFiber: false,
+          baseM: 0,
+          withSlackM: 0,
+          warn90: false,
+          crit100: false,
+          routePts: [] as Pt[],
+        };
+      }
+
+      const manhattanPx = Math.abs(target.x - cam.x) + Math.abs(target.y - cam.y);
+      const baseM = calcCableMeters(
+        manhattanPx,
+        fp.scaleMetersPerPx,
+        project.cabling.verticalDropM,
+        project.cabling.terminationAllowanceM
+      );
+      const withSlackM = applySlack(baseM, slackPercent);
+      return {
+        cam,
+        targetNode: target,
+        source: 'estimated' as const,
+        isFiber: false,
+        baseM,
+        withSlackM,
+        warn90: withSlackM > CABLE_PERMANENT_LIMIT_M,
+        crit100: withSlackM > CABLE_CHANNEL_LIMIT_M,
+        routePts: [
+          { x: cam.x, y: cam.y },
+          { x: target.x, y: cam.y },
+          { x: target.x, y: target.y },
+        ],
+      };
+    });
+  }, [
+    camNodes,
+    fp.cables,
+    fp.nodes,
+    fp.scaleMetersPerPx,
+    infraTargets,
+    project.cabling.terminationAllowanceM,
+    project.cabling.verticalDropM,
+    project.switches,
+    slackPercent,
+    swNodes,
+  ]);
+
+  const over90Count = cameraLinkSummaries.filter((s) => s.warn90).length;
+
+  // Detect any elements outside current floor plan bounds (after shrinking)
+  const outOfBoundsCount = useMemo(() => {
+    let count = 0;
+    fp.nodes.forEach((n) => {
+      if (n.x < 0 || n.y < 0 || n.x > fp.width || n.y > fp.height) count++;
+    });
+    fp.walls.forEach((w) => {
+      if (
+        w.x1 < 0 || w.y1 < 0 || w.x1 > fp.width || w.y1 > fp.height ||
+        w.x2 < 0 || w.y2 < 0 || w.x2 > fp.width || w.y2 > fp.height
+      ) {
+        count++;
+      }
+    });
+    fp.texts.forEach((t) => {
+      if (t.x < 0 || t.y < 0 || t.x > fp.width || t.y > fp.height) count++;
+    });
+    return count;
+  }, [fp.height, fp.nodes, fp.texts, fp.walls, fp.width]);
 
   const handleImportFile = async (file: File) => {
     setImportingBg(true);
@@ -347,7 +757,7 @@ export function SmartPlanModule({
       }
       await saveFloorPlanBackground(project.id, dataUrl);
       setBgDataUrl(dataUrl);
-      onChangeFloorPlan({ ...fp, backgroundFileName: file.name, layers: { ...fp.layers, background: true } });
+      commitFloorPlan({ ...fp, backgroundFileName: file.name, layers: { ...fp.layers, background: true } });
       showToast(`Planta "${file.name}" importada. Agora calibre a escala em 2 cliques.`);
       setTool('scale');
       setScalePoints([]);
@@ -361,29 +771,105 @@ export function SmartPlanModule({
   const handleRemoveBg = async () => {
     await deleteFloorPlanBackground(project.id);
     setBgDataUrl(null);
-    onChangeFloorPlan({ ...fp, backgroundFileName: undefined });
+    commitFloorPlan({ ...fp, backgroundFileName: undefined });
+  };
+
+  const handleCreateBlankPlan = async () => {
+    const wM = parseLocalePositive(blankWidthM);
+    const hM = parseLocalePositive(blankHeightM);
+    if (!wM || !hM || wM < 2 || hM < 2 || wM > 500 || hM > 500) {
+      showToast('Informe dimensões válidas entre 2 m e 500 m.');
+      return;
+    }
+    const gridM = blankGridM === '0.5' ? 0.5 : 1;
+    const widthPx = Math.round(wM * DEFAULT_BLANK_PX_PER_M);
+    const heightPx = Math.round(hM * DEFAULT_BLANK_PX_PER_M);
+    const gridSizePx = Math.round(gridM * DEFAULT_BLANK_PX_PER_M);
+
+    await deleteFloorPlanBackground(project.id);
+    setBgDataUrl(null);
+
+    const blankPlan: FloorPlanState = {
+      width: widthPx,
+      height: heightPx,
+      scaleMetersPerPx: 1 / DEFAULT_BLANK_PX_PER_M,
+      gridSizePx,
+      snapToGrid: true,
+      orthoLock: true,
+      backgroundFileName: undefined,
+      walls: [],
+      nodes: [],
+      cables: [],
+      texts: [],
+      layers: {
+        background: false,
+        walls: true,
+        cameras: true,
+        fov: true,
+        cables: true,
+        infra: true,
+        grid: true,
+        labels: true,
+      },
+    };
+    setUndoStack([]);
+    setRedoStack([]);
+    setSelectedNodeId(null);
+    setSelectedCableId(null);
+    setSelectedWallId(null);
+    setSelectedTextId(null);
+    setDraftStart(null);
+    setDraftCablePts([]);
+    setDraftCableFromId(null);
+    setBlankModalOpen(false);
+    onChangeFloorPlan(blankPlan);
+    window.setTimeout(() => fitToView(), 40);
+    showToast(`Nova planta em branco criada: ${formatNumberBR(wM, 1)} × ${formatNumberBR(hM, 1)} m (grade ${formatNumberBR(gridM, 1)} m).`);
+  };
+
+  const handleApplyPlanDimensions = () => {
+    const wM = parseLocalePositive(planWidthInput);
+    const hM = parseLocalePositive(planHeightInput);
+    if (!wM || !hM || wM < 2 || hM < 2 || wM > 500 || hM > 500) {
+      showToast('Dimensões da planta devem ficar entre 2 m e 500 m.');
+      return;
+    }
+    const newW = Math.round(wM * pxPerM);
+    const newH = Math.round(hM * pxPerM);
+    if (newW === fp.width && newH === fp.height) return;
+    commitFloorPlan({ ...fp, width: newW, height: newH });
+    window.setTimeout(() => fitToView(), 40);
+    showToast(`Área da planta atualizada para ${formatNumberBR(wM, 1)} × ${formatNumberBR(hM, 1)} m.`);
+  };
+
+  const applyGridSizeM = (gridM: 0.5 | 1) => {
+    const nextGridPx = Math.max(8, Math.round(gridM * pxPerM));
+    commitFloorPlan({ ...fp, gridSizePx: nextGridPx });
+    showToast(`Grade ajustada para ${formatNumberBR(gridM, 1)} m.`);
   };
 
   const applyScaleCalibration = () => {
     if (scalePoints.length !== 2) return;
     const distPx = Math.hypot(scalePoints[1].x - scalePoints[0].x, scalePoints[1].y - scalePoints[0].y);
-    const meters = Number(scaleMetersInput.replace(',', '.'));
-    if (distPx < 5 || Number.isNaN(meters) || meters <= 0) {
+    const meters = parseLocalePositive(scaleMetersInput);
+    if (distPx < 5 || !meters) {
       showToast('Informe uma distância real válida em metros.');
       return;
     }
     const newScale = meters / distPx;
-    // Recalculate all existing cable lengths using the new calibrated scale
     const updatedCables = fp.cables.map((c) => ({
       ...c,
-      estimatedLengthM: calcCableMeters(
-        c.lengthPx,
-        newScale,
-        project.cabling.verticalDropM,
-        project.cabling.terminationAllowanceM
-      ),
+      estimatedLengthM:
+        c.category === 'Fibra Óptica'
+          ? Number((c.lengthPx * newScale + project.cabling.verticalDropM).toFixed(1))
+          : calcCableMeters(
+              c.lengthPx,
+              newScale,
+              project.cabling.verticalDropM,
+              project.cabling.terminationAllowanceM
+            ),
     }));
-    onChangeFloorPlan({ ...fp, scaleMetersPerPx: newScale, cables: updatedCables });
+    commitFloorPlan({ ...fp, scaleMetersPerPx: newScale, cables: updatedCables });
     setScalePoints([]);
     setTool('select');
     showToast(`Escala calibrada: ${formatNumberBR(1 / newScale, 1)} px = 1 metro.`);
@@ -406,7 +892,7 @@ export function SmartPlanModule({
       type,
       x: pt.x,
       y: pt.y,
-      rotationDeg: 45,
+      rotationDeg: type === 'camera' ? 45 : 0,
       fovAngleDeg: grp?.fovAngleDeg || 85,
       fovRangeM: grp?.fovRangeM || 14,
       cameraGroupId: grp?.id,
@@ -425,10 +911,11 @@ export function SmartPlanModule({
           ? `NVR ${code}`
           : `Ponto ${code}`,
     };
-    onChangeFloorPlan({ ...fp, nodes: [...fp.nodes, node] });
+    commitFloorPlan({ ...fp, nodes: [...fp.nodes, node] });
     setSelectedNodeId(node.id);
     setSelectedCableId(null);
     setSelectedWallId(null);
+    setSelectedTextId(null);
     if (pendingTrayGroupId) {
       const placedNow = (placedCamCountByGroup[pendingTrayGroupId] || 0) + 1;
       const targetQty = project.cameraGroups.find((g) => g.id === pendingTrayGroupId)?.quantity || 0;
@@ -442,8 +929,9 @@ export function SmartPlanModule({
     const lenPx = polylineLengthPx(allPts);
     const estM =
       cableCategory === 'Fibra Óptica'
-        ? Number((lenPx * (fp.scaleMetersPerPx || 0.04) + project.cabling.verticalDropM).toFixed(1))
+        ? Number((lenPx * mPerPx + project.cabling.verticalDropM).toFixed(1))
         : calcCableMeters(lenPx, fp.scaleMetersPerPx, project.cabling.verticalDropM, project.cabling.terminationAllowanceM);
+    const withSlackM = cableCategory === 'Fibra Óptica' ? estM : applySlack(estM, slackPercent);
     const num = fp.cables.length + 1;
     const cable: FloorCable = {
       id: makeId('cab'),
@@ -456,40 +944,58 @@ export function SmartPlanModule({
       lengthPx: lenPx,
       estimatedLengthM: estM,
     };
-    onChangeFloorPlan({ ...fp, cables: [...fp.cables, cable] });
+    commitFloorPlan({ ...fp, cables: [...fp.cables, cable] });
     setDraftCablePts([]);
     setDraftCableFromId(null);
     setSelectedCableId(cable.id);
     setSelectedNodeId(null);
-    if (cableCategory !== 'Fibra Óptica' && estM > CABLE_CHANNEL_LIMIT_M) {
-      showToast(`${cable.code} criado (${estM} m) — ALERTA: excede 100 m!`);
-    } else if (cableCategory !== 'Fibra Óptica' && estM > CABLE_PERMANENT_LIMIT_M) {
-      showToast(`${cable.code} criado (${estM} m) — Atenção: excede enlace permanente de 90 m.`);
+    setSelectedWallId(null);
+    setSelectedTextId(null);
+    if (cableCategory !== 'Fibra Óptica' && withSlackM > CABLE_CHANNEL_LIMIT_M) {
+      showToast(`${cable.code} criado (${formatNumberBR(withSlackM, 1)} m c/ folga) — ALERTA: excede 100 m!`);
+    } else if (cableCategory !== 'Fibra Óptica' && withSlackM > CABLE_PERMANENT_LIMIT_M) {
+      showToast(`${cable.code} criado (${formatNumberBR(withSlackM, 1)} m c/ folga) — Atenção: excede 90 m.`);
     } else {
-      showToast(`${cable.code} criado (${estM} m).`);
+      showToast(`${cable.code} criado (${formatNumberBR(withSlackM, 1)} m c/ folga).`);
     }
   };
 
+  const orthoActive = Boolean(fp.orthoLock || shiftPressed);
+
+  const getDraftTargetPt = (rawPt: Pt): Pt => {
+    const snapped = snap(rawPt);
+    if (tool === 'wall' && draftStart && orthoActive) {
+      return applyOrthoLock(draftStart, snapped);
+    }
+    if (tool === 'cable' && draftCablePts.length > 0 && orthoActive) {
+      return applyOrthoLock(draftCablePts[draftCablePts.length - 1], snapped);
+    }
+    return snapped;
+  };
+
+  const beginDragSnapshot = () => {
+    dragSnapshotRef.current = cloneFp(fp);
+    dragMovedRef.current = false;
+  };
+
   const handleSvgPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (e.button === 1 || tool === 'pan') {
+    if (e.button === 1 || tool === 'pan' || spacePressed) {
       panStartRef.current = { sx: e.clientX, sy: e.clientY, ox: pan.x, oy: pan.y };
       return;
     }
     const raw = clientToSvg(e.clientX, e.clientY);
-    const pt = snap(raw);
+    const pt = getDraftTargetPt(raw);
 
     if (tool === 'select') {
       setSelectedNodeId(null);
       setSelectedCableId(null);
       setSelectedWallId(null);
+      setSelectedTextId(null);
       return;
     }
     if (tool === 'scale') {
-      if (scalePoints.length >= 2) {
-        setScalePoints([raw]);
-      } else {
-        setScalePoints([...scalePoints, raw]);
-      }
+      if (scalePoints.length >= 2) setScalePoints([raw]);
+      else setScalePoints([...scalePoints, raw]);
       return;
     }
     if (tool === 'measure') {
@@ -499,8 +1005,10 @@ export function SmartPlanModule({
     }
     if (tool === 'wall' || tool === 'room') {
       if (!draftStart) {
-        setDraftStart(pt);
+        setDraftStart(snap(raw));
       } else {
+        if (Math.hypot(pt.x - draftStart.x, pt.y - draftStart.y) < 4) return;
+        const preset = getRoomPreset(roomTypeInput);
         const wall: FloorWall = {
           id: makeId('w'),
           x1: draftStart.x,
@@ -508,10 +1016,15 @@ export function SmartPlanModule({
           x2: pt.x,
           y2: pt.y,
           kind: tool,
-          label: tool === 'room' ? roomLabelInput || 'Ambiente' : undefined,
+          label: tool === 'room' ? roomLabelInput.trim() || 'Ambiente' : undefined,
+          color: tool === 'room' ? preset.color : undefined,
+          roomType: tool === 'room' ? roomTypeInput : undefined,
         };
-        onChangeFloorPlan({ ...fp, walls: [...fp.walls, wall] });
+        commitFloorPlan({ ...fp, walls: [...fp.walls, wall] });
         setDraftStart(null);
+        if (tool === 'room') {
+          setSelectedWallId(wall.id);
+        }
       }
       return;
     }
@@ -525,11 +1038,18 @@ export function SmartPlanModule({
     }
     if (tool === 'text') {
       const txt = textDraft.trim() || 'Nota Técnica';
-      onChangeFloorPlan({
-        ...fp,
-        texts: [...fp.texts, { id: makeId('txt'), x: pt.x, y: pt.y, text: txt }],
-      });
+      const newNote: FloorTextNote = {
+        id: makeId('txt'),
+        x: snap(raw).x,
+        y: snap(raw).y,
+        text: txt,
+        fontSize: 12,
+        rotationDeg: 0,
+        color: '#334155',
+      };
+      commitFloorPlan({ ...fp, texts: [...fp.texts, newNote] });
       setTextDraft('');
+      setSelectedTextId(newNote.id);
       setTool('select');
     }
   };
@@ -542,14 +1062,14 @@ export function SmartPlanModule({
       return;
     }
     const raw = clientToSvg(e.clientX, e.clientY);
-    const pt = snap(raw);
+    const pt = getDraftTargetPt(raw);
     setCursorPt(pt);
 
     if (dragNodeRef.current) {
       const { id, offsetX, offsetY } = dragNodeRef.current;
       const target = snap({ x: raw.x - offsetX, y: raw.y - offsetY });
+      dragMovedRef.current = true;
       const updatedNodes = fp.nodes.map((n) => (n.id === id ? { ...n, x: target.x, y: target.y } : n));
-      // Keep connected cable endpoints synced smoothly
       const updatedCables = fp.cables.map((c) => {
         if (c.fromNodeId !== id && c.toNodeId !== id) return c;
         const pts = [...c.points];
@@ -562,27 +1082,105 @@ export function SmartPlanModule({
           lengthPx: lenPx,
           estimatedLengthM:
             c.category === 'Fibra Óptica'
-              ? Number((lenPx * (fp.scaleMetersPerPx || 0.04) + project.cabling.verticalDropM).toFixed(1))
-              : calcCableMeters(lenPx, fp.scaleMetersPerPx, project.cabling.verticalDropM, project.cabling.terminationAllowanceM),
+              ? Number((lenPx * mPerPx + project.cabling.verticalDropM).toFixed(1))
+              : calcCableMeters(
+                  lenPx,
+                  fp.scaleMetersPerPx,
+                  project.cabling.verticalDropM,
+                  project.cabling.terminationAllowanceM
+                ),
         };
       });
       onChangeFloorPlan({ ...fp, nodes: updatedNodes, cables: updatedCables });
-    } else if (rotateNodeRef.current) {
+      return;
+    }
+
+    if (rotateNodeRef.current) {
       const { id } = rotateNodeRef.current;
       const node = fp.nodes.find((n) => n.id === id);
       if (node) {
-        const deg = Math.round(((Math.atan2(raw.y - node.y, raw.x - node.x) * 180) / Math.PI + 360) % 360);
+        dragMovedRef.current = true;
+        let deg = Math.round(((Math.atan2(raw.y - node.y, raw.x - node.x) * 180) / Math.PI + 360) % 360);
+        if (shiftPressed) deg = Math.round(deg / 15) * 15;
         onChangeFloorPlan({
           ...fp,
-          nodes: fp.nodes.map((n) => (n.id === id ? { ...n, rotationDeg: deg } : n)),
+          nodes: fp.nodes.map((n) => (n.id === id ? { ...n, rotationDeg: deg % 360 } : n)),
         });
       }
+      return;
+    }
+
+    if (dragWallRef.current) {
+      const { id, mode, startSvg, orig } = dragWallRef.current;
+      dragMovedRef.current = true;
+      const snappedRaw = snap(raw);
+
+      if (mode === 'move') {
+        const dx = snap({ x: raw.x - startSvg.x, y: 0 }).x;
+        const dy = snap({ x: 0, y: raw.y - startSvg.y }).y;
+        const updated: FloorWall = {
+          ...orig,
+          x1: orig.x1 + dx,
+          y1: orig.y1 + dy,
+          x2: orig.x2 + dx,
+          y2: orig.y2 + dy,
+        };
+        onChangeFloorPlan({ ...fp, walls: fp.walls.map((w) => (w.id === id ? updated : w)) });
+      } else if (mode === 'p1') {
+        const p1 = orthoActive ? applyOrthoLock({ x: orig.x2, y: orig.y2 }, snappedRaw) : snappedRaw;
+        onChangeFloorPlan({
+          ...fp,
+          walls: fp.walls.map((w) => (w.id === id ? { ...w, x1: p1.x, y1: p1.y } : w)),
+        });
+      } else if (mode === 'p2') {
+        const p2 = orthoActive ? applyOrthoLock({ x: orig.x1, y: orig.y1 }, snappedRaw) : snappedRaw;
+        onChangeFloorPlan({
+          ...fp,
+          walls: fp.walls.map((w) => (w.id === id ? { ...w, x2: p2.x, y2: p2.y } : w)),
+        });
+      } else {
+        // Room corner resize
+        let minX = Math.min(orig.x1, orig.x2);
+        let maxX = Math.max(orig.x1, orig.x2);
+        let minY = Math.min(orig.y1, orig.y2);
+        let maxY = Math.max(orig.y1, orig.y2);
+        const minSize = Math.max(12, fp.gridSizePx * 0.5);
+        if (mode === 'nw' || mode === 'sw') minX = Math.min(snappedRaw.x, maxX - minSize);
+        if (mode === 'ne' || mode === 'se') maxX = Math.max(snappedRaw.x, minX + minSize);
+        if (mode === 'nw' || mode === 'ne') minY = Math.min(snappedRaw.y, maxY - minSize);
+        if (mode === 'sw' || mode === 'se') maxY = Math.max(snappedRaw.y, minY + minSize);
+        onChangeFloorPlan({
+          ...fp,
+          walls: fp.walls.map((w) =>
+            w.id === id ? { ...w, x1: minX, y1: minY, x2: maxX, y2: maxY } : w
+          ),
+        });
+      }
+      return;
+    }
+
+    if (dragTextRef.current) {
+      const { id, offsetX, offsetY } = dragTextRef.current;
+      dragMovedRef.current = true;
+      const target = snap({ x: raw.x - offsetX, y: raw.y - offsetY });
+      onChangeFloorPlan({
+        ...fp,
+        texts: fp.texts.map((t) => (t.id === id ? { ...t, x: target.x, y: target.y } : t)),
+      });
     }
   };
 
   const handleSvgPointerUp = () => {
+    if (dragMovedRef.current && dragSnapshotRef.current) {
+      setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), dragSnapshotRef.current!]);
+      setRedoStack([]);
+    }
+    dragSnapshotRef.current = null;
+    dragMovedRef.current = false;
     dragNodeRef.current = null;
     rotateNodeRef.current = null;
+    dragWallRef.current = null;
+    dragTextRef.current = null;
     panStartRef.current = null;
   };
 
@@ -601,14 +1199,48 @@ export function SmartPlanModule({
       setSelectedNodeId(node.id);
       setSelectedCableId(null);
       setSelectedWallId(null);
+      setSelectedTextId(null);
       const raw = clientToSvg(e.clientX, e.clientY);
+      beginDragSnapshot();
       dragNodeRef.current = { id: node.id, offsetX: raw.x - node.x, offsetY: raw.y - node.y };
     }
   };
 
+  const handleWallPointerDown = (
+    e: React.PointerEvent,
+    w: FloorWall,
+    mode: 'move' | 'p1' | 'p2' | RoomCorner
+  ) => {
+    if (tool !== 'select') return;
+    e.stopPropagation();
+    setSelectedWallId(w.id);
+    setSelectedNodeId(null);
+    setSelectedCableId(null);
+    setSelectedTextId(null);
+    beginDragSnapshot();
+    dragWallRef.current = {
+      id: w.id,
+      mode,
+      startSvg: clientToSvg(e.clientX, e.clientY),
+      orig: { ...w },
+    };
+  };
+
+  const handleTextPointerDown = (e: React.PointerEvent, t: FloorTextNote) => {
+    if (tool !== 'select') return;
+    e.stopPropagation();
+    setSelectedTextId(t.id);
+    setSelectedNodeId(null);
+    setSelectedCableId(null);
+    setSelectedWallId(null);
+    const raw = clientToSvg(e.clientX, e.clientY);
+    beginDragSnapshot();
+    dragTextRef.current = { id: t.id, offsetX: raw.x - t.x, offsetY: raw.y - t.y };
+  };
+
   const updateSelectedNode = (patch: Partial<FloorNode>) => {
     if (!selectedNodeId) return;
-    onChangeFloorPlan({
+    commitFloorPlan({
       ...fp,
       nodes: fp.nodes.map((n) => (n.id === selectedNodeId ? { ...n, ...patch } : n)),
     });
@@ -616,9 +1248,25 @@ export function SmartPlanModule({
 
   const updateSelectedCable = (patch: Partial<FloorCable>) => {
     if (!selectedCableId) return;
-    onChangeFloorPlan({
+    commitFloorPlan({
       ...fp,
       cables: fp.cables.map((c) => (c.id === selectedCableId ? { ...c, ...patch } : c)),
+    });
+  };
+
+  const updateSelectedWall = (patch: Partial<FloorWall>) => {
+    if (!selectedWallId) return;
+    commitFloorPlan({
+      ...fp,
+      walls: fp.walls.map((w) => (w.id === selectedWallId ? { ...w, ...patch } : w)),
+    });
+  };
+
+  const updateSelectedText = (patch: Partial<FloorTextNote>) => {
+    if (!selectedTextId) return;
+    commitFloorPlan({
+      ...fp,
+      texts: fp.texts.map((t) => (t.id === selectedTextId ? { ...t, ...patch } : t)),
     });
   };
 
@@ -627,17 +1275,15 @@ export function SmartPlanModule({
   };
 
   const totalPlanCablesM = fp.cables.reduce((acc, c) => acc + c.estimatedLengthM, 0);
-  const camNodes = fp.nodes.filter((n) => n.type === 'camera');
-  const swNodes = fp.nodes.filter((n) => n.type === 'switch');
 
   const measureDistM =
     measurePts.length === 2
-      ? Math.hypot(measurePts[1].x - measurePts[0].x, measurePts[1].y - measurePts[0].y) * (fp.scaleMetersPerPx || 0.04)
+      ? Math.hypot(measurePts[1].x - measurePts[0].x, measurePts[1].y - measurePts[0].y) * mPerPx
       : null;
 
   const tools: { id: ToolId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'select', label: 'Selecionar / Mover', icon: MousePointer2 },
-    { id: 'pan', label: 'Mover Tela', icon: Hand },
+    { id: 'pan', label: 'Mover Tela (Pan)', icon: Hand },
     { id: 'scale', label: 'Calibrar Escala', icon: Ruler },
     { id: 'wall', label: 'Parede', icon: Minus },
     { id: 'room', label: 'Ambiente', icon: Square },
@@ -657,22 +1303,49 @@ export function SmartPlanModule({
     else showToast('Não foi possível gerar o PDF da planta.');
   };
 
+  const selectedCameraSummary = selectedNode?.type === 'camera'
+    ? cameraLinkSummaries.find((s) => s.cam.id === selectedNode.id) || null
+    : null;
+
+  const planWidthM = fp.width * mPerPx;
+  const planHeightM = fp.height * mPerPx;
+  const hasExistingContent = fp.walls.length > 0 || fp.nodes.length > 0 || fp.cables.length > 0 || fp.texts.length > 0 || Boolean(bgDataUrl);
+
+  const selectedWallLengthM =
+    selectedWall && selectedWall.kind === 'wall'
+      ? Math.hypot(selectedWall.x2 - selectedWall.x1, selectedWall.y2 - selectedWall.y1) * mPerPx
+      : 0;
+
   return (
-    <div className="space-y-4">
-      {/* Top 4-step workflow bar */}
-      <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]">
+    <div
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-50 bg-[#F4F6FA] p-3 flex flex-col gap-3 overflow-hidden'
+          : 'space-y-3'
+      }
+    >
+      {/* Top workflow bar */}
+      <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
           <span className="font-display text-sm font-bold text-[#0B1B34]">NDS Smart Plan</span>
           <span className="text-slate-300 hidden sm:inline">|</span>
-          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">1.</strong> Escala</span>
+          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">1.</strong> Planta/Escala</span>
           <span className="text-slate-300">→</span>
-          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">2.</strong> Posicionar</span>
+          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">2.</strong> Desenhar</span>
           <span className="text-slate-300">→</span>
           <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">3.</strong> Cabear</span>
           <span className="text-slate-300">→</span>
-          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">4.</strong> PDF A4/A3</span>
+          <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">4.</strong> PDF</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button
+            className={`${btnSecondaryCls} px-2.5 py-1.5 text-xs`}
+            onClick={() => setBlankModalOpen(true)}
+            title="Criar uma nova planta em branco definindo largura, comprimento e grade"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+            Nova Planta em Branco
+          </button>
           <input
             ref={fileInputRef}
             type="file"
@@ -695,7 +1368,10 @@ export function SmartPlanModule({
           </button>
           <button
             className={`${btnSecondaryCls} px-2.5 py-1.5 text-xs`}
-            onClick={() => { onSyncProjectFromPlan(); showToast('Cálculos do projeto atualizados com os dados da planta!'); }}
+            onClick={() => {
+              onSyncProjectFromPlan();
+              showToast('Cálculos do projeto atualizados com os dados da planta!');
+            }}
             title="Sincronizar câmeras, switches e distâncias com os cálculos do projeto"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -713,16 +1389,25 @@ export function SmartPlanModule({
       </div>
 
       {statusNotice ? (
-        <div className="bg-[#0B1B34] text-white text-xs px-4 py-2 rounded-md flex items-center justify-between">
+        <div className="bg-[#0B1B34] text-white text-xs px-4 py-2 rounded-md flex items-center justify-between shrink-0">
           <span>{statusNotice}</span>
           <button className="text-sky-300 hover:text-white cursor-pointer" onClick={() => setStatusNotice(null)}>Fechar</button>
         </div>
       ) : null}
 
+      {outOfBoundsCount > 0 ? (
+        <div className="bg-amber-50 border border-amber-300 text-amber-900 text-xs px-3.5 py-2 rounded-md flex items-center gap-2 shrink-0">
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+          <span>
+            {formatIntBR(outOfBoundsCount)} elemento(s) estão fora da área atual ({formatNumberBR(planWidthM, 1)} × {formatNumberBR(planHeightM, 1)} m). Nenhum item foi apagado — aumente as dimensões para exibi-los novamente.
+          </span>
+        </div>
+      ) : null}
+
       {/* Main 3-column interactive workspace */}
-      <div className="grid grid-cols-1 xl:grid-cols-[72px_1fr_300px] gap-4 items-stretch">
+      <div className={`grid grid-cols-1 xl:grid-cols-[72px_1fr_312px] gap-3 items-stretch ${isFullscreen ? 'flex-1 min-h-0' : ''}`}>
         {/* Left compact toolbar */}
-        <div className="bg-white border border-slate-200 rounded-lg p-1.5 flex xl:flex-col gap-1 overflow-x-auto">
+        <div className="bg-white border border-slate-200 rounded-lg p-1.5 flex xl:flex-col gap-1 overflow-x-auto xl:overflow-y-auto">
           {tools.map((t) => {
             const Icon = t.icon;
             const active = tool === t.id;
@@ -750,18 +1435,18 @@ export function SmartPlanModule({
         </div>
 
         {/* Center interactive floor plan canvas */}
-        <div className="bg-white border border-slate-200 rounded-lg flex flex-col overflow-hidden min-h-[540px]">
-          {/* Sub-bar with active tool contextual prompt + zoom controls */}
-          <div className="px-3 py-2 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="text-slate-600 flex items-center gap-2 min-w-0">
+        <div className={`bg-white border border-slate-200 rounded-lg flex flex-col overflow-hidden ${isFullscreen ? 'min-h-0 h-full' : 'min-h-[580px]'}`}>
+          {/* Sub-bar with controls */}
+          <div className="px-3 py-2 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+            <div className="text-slate-600 flex flex-wrap items-center gap-2 min-w-0">
               {tool === 'scale' && (
                 <span>
-                  Clique em <strong>2 pontos</strong> com distância conhecida na planta ({scalePoints.length}/2).
+                  Clique em <strong>2 pontos</strong> com distância conhecida ({scalePoints.length}/2).
                   {scalePoints.length === 2 ? (
                     <span className="inline-flex items-center gap-1.5 ml-2">
                       <input
-                        type="number"
-                        step={0.1}
+                        type="text"
+                        inputMode="decimal"
                         className="w-16 rounded border border-slate-300 px-1.5 py-0.5 font-mono text-xs bg-white"
                         value={scaleMetersInput}
                         onChange={(e) => setScaleMetersInput(e.target.value)}
@@ -778,21 +1463,35 @@ export function SmartPlanModule({
                 </span>
               )}
               {tool === 'room' && (
-                <span className="flex items-center gap-2">
-                  Clique nos 2 cantos opostos do ambiente. Nome:
+                <span className="flex flex-wrap items-center gap-2">
+                  <span>Clique nos 2 cantos:</span>
                   <input
                     className="w-28 rounded border border-slate-300 px-2 py-0.5 text-xs bg-white"
                     value={roomLabelInput}
                     onChange={(e) => setRoomLabelInput(e.target.value)}
+                    placeholder="Nome"
                   />
+                  <select
+                    className="rounded border border-slate-300 px-1.5 py-0.5 text-xs bg-white"
+                    value={roomTypeInput}
+                    onChange={(e) => setRoomTypeInput(e.target.value as FloorRoomType)}
+                  >
+                    {ROOM_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>{p.label}</option>
+                    ))}
+                  </select>
                 </span>
               )}
-              {tool === 'wall' && <span>Clique no início e no fim da parede (paredes bloqueiam o cone de visão).</span>}
+              {tool === 'wall' && (
+                <span>
+                  Clique no início e no fim da parede · Segure <strong>Shift</strong> ou ative <strong>Orto 90°</strong> para travar em ângulo reto.
+                </span>
+              )}
               {tool === 'cable' && (
                 <span>
                   {!draftCableFromId
                     ? 'Clique no equipamento de origem (ex.: câmera) para iniciar o cabo.'
-                    : 'Clique no trajeto pela planta e clique no equipamento de destino (ex.: switch) para finalizar.'}
+                    : 'Clique no trajeto pela planta e finalize no equipamento de destino (ex.: switch).'}
                 </span>
               )}
               {tool === 'measure' && (
@@ -811,11 +1510,13 @@ export function SmartPlanModule({
                     onChange={(e) => setTextDraft(e.target.value)}
                     placeholder="Ex.: Portaria Principal"
                   />
-                  e clique na planta.
+                  <span>e clique na planta.</span>
                 </span>
               )}
               {tool === 'select' && (
-                <span>Arraste equipamentos para mover · Puxe o ponto azul do cone para girar a câmera · Delete apaga o selecionado.</span>
+                <span>
+                  Arraste para mover · Use alças para redimensionar/girar · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Ctrl+Z/Y</kbd> · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Ctrl+D</kbd> · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Del</kbd>
+                </span>
               )}
               {(tool === 'camera' || tool === 'switch' || tool === 'rack' || tool === 'nvr' || tool === 'point') && (
                 <span>
@@ -826,7 +1527,35 @@ export function SmartPlanModule({
               {tool === 'pan' && <span>Arraste para navegar pela planta.</span>}
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1 shrink-0">
+              <button
+                onClick={handleUndo}
+                disabled={undoStack.length === 0}
+                className="p-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                title="Desfazer (Ctrl+Z)"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={handleRedo}
+                disabled={redoStack.length === 0}
+                className="p-1 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                title="Refazer (Ctrl+Y)"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+              {(selectedNodeId || selectedWallId || selectedTextId) ? (
+                <button
+                  onClick={handleDuplicateSelected}
+                  className="p-1 rounded border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
+                  title="Duplicar selecionado (Ctrl+D)"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+              ) : null}
+
+              <span className="w-px h-4 bg-slate-300 mx-0.5" />
+
               <button
                 onClick={() => onChangeFloorPlan({ ...fp, snapToGrid: !fp.snapToGrid })}
                 className={`px-2 py-1 rounded border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
@@ -838,7 +1567,19 @@ export function SmartPlanModule({
                 Snap
               </button>
               <button
-                onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
+                onClick={() => onChangeFloorPlan({ ...fp, orthoLock: !fp.orthoLock })}
+                className={`px-2 py-1 rounded border text-[11px] font-medium cursor-pointer ${
+                  fp.orthoLock ? 'bg-[#0284C7] text-white border-[#0284C7]' : 'bg-white text-slate-600 border-slate-300'
+                }`}
+                title="Travar paredes e trechos em 90°"
+              >
+                Orto 90°
+              </button>
+
+              <span className="w-px h-4 bg-slate-300 mx-0.5" />
+
+              <button
+                onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.15).toFixed(2))))}
                 className="p-1 rounded border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
                 title="Diminuir zoom"
               >
@@ -846,34 +1587,49 @@ export function SmartPlanModule({
               </button>
               <span className="font-mono tabular-nums text-[11px] w-11 text-center">{Math.round(zoom * 100)}%</span>
               <button
-                onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
+                onClick={() => setZoom((z) => Math.min(4, Number((z + 0.15).toFixed(2))))}
                 className="p-1 rounded border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
                 title="Aumentar zoom"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
               <button
-                onClick={() => {
-                  setZoom(1);
-                  setPan({ x: 0, y: 0 });
-                }}
-                className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[11px] cursor-pointer"
+                onClick={() => fitToView()}
+                className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                title="Enquadrar toda a planta na tela"
               >
-                Reset
+                <Scan className="w-3 h-3" />
+                Enquadrar
+              </button>
+              <button
+                onClick={() => setIsFullscreen((v) => !v)}
+                className={`px-2 py-1 rounded border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                  isFullscreen ? 'bg-[#0B1B34] text-white border-[#0B1B34]' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+                title={isFullscreen ? 'Sair da tela cheia (Esc)' : 'Expandir editor em tela cheia'}
+              >
+                {isFullscreen ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                {isFullscreen ? 'Reduzir' : 'Tela Cheia'}
               </button>
             </div>
           </div>
 
           {/* SVG Viewport */}
           <div
-            className="flex-1 overflow-hidden bg-slate-100 relative"
+            ref={viewportRef}
+            className="flex-1 overflow-hidden bg-slate-100 relative min-h-[460px]"
             onWheel={(e) => {
-              if (e.ctrlKey || e.metaKey) {
-                e.preventDefault();
-                setZoom((z) => Math.min(2.5, Math.max(0.5, Number((z + (e.deltaY < 0 ? 0.1 : -0.1)).toFixed(2)))));
-              }
+              e.preventDefault();
+              const delta = e.deltaY < 0 ? 0.12 : -0.12;
+              setZoom((z) => Math.min(4, Math.max(0.25, Number((z + delta).toFixed(2)))));
             }}
           >
+            {/* Subtle corner badge showing real floor plan dimensions */}
+            <div className="absolute top-2 left-2 z-10 bg-white/90 border border-slate-200 rounded px-2 py-0.5 text-[10px] font-mono text-slate-700 pointer-events-none">
+              {formatNumberBR(planWidthM, 1)} × {formatNumberBR(planHeightM, 1)} m · {formatNumberBR(pxPerM, 1)} px/m
+              {orthoActive ? ' · ORTO 90°' : ''}
+            </div>
+
             <div
               className="w-full h-full flex items-center justify-center p-2"
               style={{
@@ -884,8 +1640,12 @@ export function SmartPlanModule({
               <svg
                 ref={svgRef}
                 viewBox={`0 0 ${fp.width} ${fp.height}`}
-                className={`w-full h-auto bg-white shadow-sm border border-slate-300 select-none ${
-                  tool === 'pan' ? 'cursor-grab' : tool === 'select' ? 'cursor-default' : 'cursor-crosshair'
+                className={`w-full h-auto max-h-full bg-white shadow-sm border border-slate-300 select-none ${
+                  tool === 'pan' || spacePressed
+                    ? 'cursor-grab'
+                    : tool === 'select'
+                    ? 'cursor-default'
+                    : 'cursor-crosshair'
                 }`}
                 onPointerDown={handleSvgPointerDown}
                 onPointerMove={handleSvgPointerMove}
@@ -894,13 +1654,26 @@ export function SmartPlanModule({
               >
                 <defs>
                   <pattern id="sp-grid" width={fp.gridSizePx} height={fp.gridSizePx} patternUnits="userSpaceOnUse">
-                    <path d={`M ${fp.gridSizePx} 0 L 0 0 0 ${fp.gridSizePx}`} fill="none" stroke="#E2E8F0" strokeWidth="0.8" />
+                    <path
+                      d={`M ${fp.gridSizePx} 0 L 0 0 0 ${fp.gridSizePx}`}
+                      fill="none"
+                      stroke="#E2E8F0"
+                      strokeWidth="0.9"
+                    />
                   </pattern>
                 </defs>
 
                 {/* Background Layer */}
                 {fp.layers.background && bgDataUrl ? (
-                  <image href={bgDataUrl} x="0" y="0" width={fp.width} height={fp.height} preserveAspectRatio="xMidYMid meet" opacity="0.88" />
+                  <image
+                    href={bgDataUrl}
+                    x="0"
+                    y="0"
+                    width={fp.width}
+                    height={fp.height}
+                    preserveAspectRatio="xMidYMid meet"
+                    opacity="0.88"
+                  />
                 ) : null}
 
                 {/* Grid Layer */}
@@ -915,114 +1688,255 @@ export function SmartPlanModule({
                         const y = Math.min(w.y1, w.y2);
                         const rw = Math.abs(w.x2 - w.x1);
                         const rh = Math.abs(w.y2 - w.y1);
+                        const preset = getRoomPreset(w.roomType);
+                        const fill = bgDataUrl
+                          ? 'rgba(241,245,249,0.22)'
+                          : w.color || preset.color;
+                        const stroke = isSel ? '#0284C7' : preset.stroke;
+                        const corners: { id: RoomCorner; cx: number; cy: number; cursor: string }[] = [
+                          { id: 'nw', cx: x, cy: y, cursor: 'nwse-resize' },
+                          { id: 'ne', cx: x + rw, cy: y, cursor: 'nesw-resize' },
+                          { id: 'sw', cx: x, cy: y + rh, cursor: 'nesw-resize' },
+                          { id: 'se', cx: x + rw, cy: y + rh, cursor: 'nwse-resize' },
+                        ];
                         return (
-                          <g
-                            key={w.id}
-                            onPointerDown={(e) => {
-                              if (tool === 'select') {
-                                e.stopPropagation();
-                                setSelectedWallId(w.id);
-                                setSelectedNodeId(null);
-                                setSelectedCableId(null);
-                              }
-                            }}
-                          >
+                          <g key={w.id}>
                             <rect
                               x={x}
                               y={y}
                               width={rw}
                               height={rh}
-                              fill={bgDataUrl ? 'rgba(241,245,249,0.18)' : '#F8FAFC'}
-                              stroke={isSel ? '#0284C7' : '#334155'}
-                              strokeWidth={isSel ? 4 : 3}
+                              fill={fill}
+                              stroke={stroke}
+                              strokeWidth={isSel ? 3.5 : 2.5}
+                              className={tool === 'select' ? 'cursor-move' : undefined}
+                              onPointerDown={(e) => handleWallPointerDown(e, w, 'move')}
                             />
+                            {isSel ? (
+                              <>
+                                {corners.map((c) => (
+                                  <rect
+                                    key={c.id}
+                                    x={c.cx - 5.5}
+                                    y={c.cy - 5.5}
+                                    width={11}
+                                    height={11}
+                                    rx="2"
+                                    fill="#0284C7"
+                                    stroke="#FFFFFF"
+                                    strokeWidth="1.8"
+                                    style={{ cursor: c.cursor }}
+                                    onPointerDown={(e) => handleWallPointerDown(e, w, c.id)}
+                                  />
+                                ))}
+                                <g transform={`translate(${x + rw / 2}, ${y + rh + 14})`} pointerEvents="none">
+                                  <rect x="-44" y="-9" width="88" height="14" rx="3" fill="#0B1B34" />
+                                  <text
+                                    y="1"
+                                    textAnchor="middle"
+                                    fontSize="8.5"
+                                    fontWeight="600"
+                                    fill="#FFFFFF"
+                                    fontFamily="IBM Plex Mono, monospace"
+                                  >
+                                    {formatNumberBR(rw * mPerPx, 1)} × {formatNumberBR(rh * mPerPx, 1)} m
+                                  </text>
+                                </g>
+                              </>
+                            ) : null}
                           </g>
                         );
                       }
+
+                      const segLenM = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) * mPerPx;
+                      const mx = (w.x1 + w.x2) / 2;
+                      const my = (w.y1 + w.y2) / 2;
                       return (
-                        <line
-                          key={w.id}
-                          x1={w.x1}
-                          y1={w.y1}
-                          x2={w.x2}
-                          y2={w.y2}
-                          stroke={isSel ? '#0284C7' : '#1E293B'}
-                          strokeWidth={isSel ? 6 : 4.5}
-                          strokeLinecap="round"
-                          onPointerDown={(e) => {
-                            if (tool === 'select') {
-                              e.stopPropagation();
-                              setSelectedWallId(w.id);
-                              setSelectedNodeId(null);
-                              setSelectedCableId(null);
-                            }
-                          }}
-                        />
+                        <g key={w.id}>
+                          {/* Wide hit target for easy selection/dragging */}
+                          <line
+                            x1={w.x1}
+                            y1={w.y1}
+                            x2={w.x2}
+                            y2={w.y2}
+                            stroke="transparent"
+                            strokeWidth="14"
+                            strokeLinecap="round"
+                            className={tool === 'select' ? 'cursor-move' : undefined}
+                            onPointerDown={(e) => handleWallPointerDown(e, w, 'move')}
+                          />
+                          <line
+                            x1={w.x1}
+                            y1={w.y1}
+                            x2={w.x2}
+                            y2={w.y2}
+                            stroke={isSel ? '#0284C7' : '#1E293B'}
+                            strokeWidth={isSel ? 5.5 : 4.2}
+                            strokeLinecap="round"
+                            pointerEvents="none"
+                          />
+                          {isSel ? (
+                            <>
+                              <circle
+                                cx={w.x1}
+                                cy={w.y1}
+                                r="6.5"
+                                fill="#0284C7"
+                                stroke="#FFFFFF"
+                                strokeWidth="2"
+                                className="cursor-grab"
+                                onPointerDown={(e) => handleWallPointerDown(e, w, 'p1')}
+                              />
+                              <circle
+                                cx={w.x2}
+                                cy={w.y2}
+                                r="6.5"
+                                fill="#0284C7"
+                                stroke="#FFFFFF"
+                                strokeWidth="2"
+                                className="cursor-grab"
+                                onPointerDown={(e) => handleWallPointerDown(e, w, 'p2')}
+                              />
+                              <g transform={`translate(${mx}, ${my - 12})`} pointerEvents="none">
+                                <rect x="-26" y="-9" width="52" height="14" rx="3" fill="#0B1B34" />
+                                <text
+                                  y="1"
+                                  textAnchor="middle"
+                                  fontSize="8.5"
+                                  fontWeight="600"
+                                  fill="#FFFFFF"
+                                  fontFamily="IBM Plex Mono, monospace"
+                                >
+                                  {formatNumberBR(segLenM, 2)} m
+                                </text>
+                              </g>
+                            </>
+                          ) : null}
+                        </g>
                       );
                     })
                   : null}
 
-                {/* Draft wall/room preview */}
+                {/* Draft wall/room preview with live meter dimensions */}
                 {draftStart && cursorPt && (tool === 'wall' || tool === 'room') ? (
                   tool === 'wall' ? (
-                    <line
-                      x1={draftStart.x}
-                      y1={draftStart.y}
-                      x2={cursorPt.x}
-                      y2={cursorPt.y}
-                      stroke="#0284C7"
-                      strokeWidth="3"
-                      strokeDasharray="6 4"
-                    />
+                    <g pointerEvents="none">
+                      <line
+                        x1={draftStart.x}
+                        y1={draftStart.y}
+                        x2={cursorPt.x}
+                        y2={cursorPt.y}
+                        stroke="#0284C7"
+                        strokeWidth="3"
+                        strokeDasharray="6 4"
+                      />
+                      <g transform={`translate(${(draftStart.x + cursorPt.x) / 2}, ${(draftStart.y + cursorPt.y) / 2 - 12})`}>
+                        <rect x="-28" y="-9" width="56" height="14" rx="3" fill="#0284C7" />
+                        <text y="1" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="#FFFFFF" fontFamily="IBM Plex Mono, monospace">
+                          {formatNumberBR(Math.hypot(cursorPt.x - draftStart.x, cursorPt.y - draftStart.y) * mPerPx, 2)} m
+                        </text>
+                      </g>
+                    </g>
                   ) : (
-                    <rect
-                      x={Math.min(draftStart.x, cursorPt.x)}
-                      y={Math.min(draftStart.y, cursorPt.y)}
-                      width={Math.abs(cursorPt.x - draftStart.x)}
-                      height={Math.abs(cursorPt.y - draftStart.y)}
-                      fill="rgba(2,132,199,0.08)"
-                      stroke="#0284C7"
-                      strokeWidth="2"
-                      strokeDasharray="6 4"
-                    />
+                    <g pointerEvents="none">
+                      <rect
+                        x={Math.min(draftStart.x, cursorPt.x)}
+                        y={Math.min(draftStart.y, cursorPt.y)}
+                        width={Math.abs(cursorPt.x - draftStart.x)}
+                        height={Math.abs(cursorPt.y - draftStart.y)}
+                        fill="rgba(2,132,199,0.12)"
+                        stroke="#0284C7"
+                        strokeWidth="2.2"
+                        strokeDasharray="6 4"
+                      />
+                      <g
+                        transform={`translate(${(draftStart.x + cursorPt.x) / 2}, ${(draftStart.y + cursorPt.y) / 2})`}
+                      >
+                        <rect x="-46" y="-9" width="92" height="15" rx="3" fill="#0284C7" />
+                        <text y="1.5" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="#FFFFFF" fontFamily="IBM Plex Mono, monospace">
+                          {formatNumberBR(Math.abs(cursorPt.x - draftStart.x) * mPerPx, 1)} × {formatNumberBR(Math.abs(cursorPt.y - draftStart.y) * mPerPx, 1)} m
+                        </text>
+                      </g>
+                    </g>
                   )
                 ) : null}
 
                 {/* FOV Cones Layer (raycast against drawn vector walls!) */}
                 {fp.layers.fov && fp.layers.cameras
-                  ? fp.nodes
-                      .filter((n) => n.type === 'camera')
-                      .map((n) => {
-                        const { path, handleX, handleY } = buildFovPath(n, fp.scaleMetersPerPx, wallSegs);
-                        const isSel = selectedNodeId === n.id;
-                        return (
-                          <g key={`fov-${n.id}`}>
-                            <path
-                              d={path}
-                              fill={isSel ? 'rgba(2,132,199,0.28)' : 'rgba(14,165,233,0.16)'}
-                              stroke={isSel ? '#0284C7' : 'rgba(2,132,199,0.45)'}
-                              strokeWidth={isSel ? 1.6 : 1}
-                              pointerEvents="none"
+                  ? camNodes.map((n) => {
+                      const { path, handleX, handleY } = buildFovPath(n, fp.scaleMetersPerPx, wallSegs);
+                      const isSel = selectedNodeId === n.id;
+                      return (
+                        <g key={`fov-${n.id}`}>
+                          <path
+                            d={path}
+                            fill={isSel ? 'rgba(2,132,199,0.28)' : 'rgba(14,165,233,0.16)'}
+                            stroke={isSel ? '#0284C7' : 'rgba(2,132,199,0.45)'}
+                            strokeWidth={isSel ? 1.6 : 1}
+                            pointerEvents="none"
+                          />
+                          {isSel ? (
+                            <circle
+                              cx={handleX}
+                              cy={handleY}
+                              r="7"
+                              fill="#0284C7"
+                              stroke="#FFFFFF"
+                              strokeWidth="2"
+                              className="cursor-grab"
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                                beginDragSnapshot();
+                                rotateNodeRef.current = { id: n.id };
+                              }}
                             />
-                            {isSel ? (
-                              <circle
-                                cx={handleX}
-                                cy={handleY}
-                                r="7"
-                                fill="#0284C7"
-                                stroke="#FFFFFF"
-                                strokeWidth="2"
-                                className="cursor-grab"
-                                onPointerDown={(e) => {
-                                  e.stopPropagation();
-                                  rotateNodeRef.current = { id: n.id };
-                                }}
-                              />
-                            ) : null}
-                          </g>
-                        );
-                      })
+                          ) : null}
+                        </g>
+                      );
+                    })
                   : null}
+
+                {/* Auto-estimated orthogonal route preview when a camera is selected without a drawn cable */}
+                {fp.layers.cables && selectedCameraSummary && selectedCameraSummary.source === 'estimated' ? (
+                  <g pointerEvents="none">
+                    <path
+                      d={selectedCameraSummary.routePts
+                        .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`)
+                        .join(' ')}
+                      fill="none"
+                      stroke={selectedCameraSummary.crit100 ? '#DC2626' : selectedCameraSummary.warn90 ? '#D97706' : '#0284C7'}
+                      strokeWidth="2"
+                      strokeDasharray="6 5"
+                      opacity="0.85"
+                    />
+                    {selectedCameraSummary.routePts[1] ? (
+                      <g
+                        transform={`translate(${selectedCameraSummary.routePts[1].x}, ${selectedCameraSummary.routePts[1].y - 12})`}
+                      >
+                        <rect
+                          x="-44"
+                          y="-9"
+                          width="88"
+                          height="14"
+                          rx="3"
+                          fill={selectedCameraSummary.crit100 ? '#FEF2F2' : selectedCameraSummary.warn90 ? '#FFFBEB' : '#EFF6FF'}
+                          stroke={selectedCameraSummary.crit100 ? '#DC2626' : selectedCameraSummary.warn90 ? '#D97706' : '#0284C7'}
+                          strokeWidth="0.9"
+                        />
+                        <text
+                          y="1"
+                          textAnchor="middle"
+                          fontSize="7.8"
+                          fontWeight="700"
+                          fill={selectedCameraSummary.crit100 ? '#DC2626' : selectedCameraSummary.warn90 ? '#92400E' : '#0369A1'}
+                          fontFamily="IBM Plex Mono, monospace"
+                        >
+                          Est. {formatNumberBR(selectedCameraSummary.withSlackM, 1)} m
+                        </text>
+                      </g>
+                    ) : null}
+                  </g>
+                ) : null}
 
                 {/* Cables Layer */}
                 {fp.layers.cables
@@ -1030,8 +1944,9 @@ export function SmartPlanModule({
                       const isSel = selectedCableId === c.id;
                       const d = c.points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
                       const mid = c.points[Math.floor(c.points.length / 2)] || c.points[0];
-                      const warn = c.category !== 'Fibra Óptica' && c.estimatedLengthM > CABLE_PERMANENT_LIMIT_M;
-                      const crit = c.category !== 'Fibra Óptica' && c.estimatedLengthM > CABLE_CHANNEL_LIMIT_M;
+                      const withSlack = c.category === 'Fibra Óptica' ? c.estimatedLengthM : applySlack(c.estimatedLengthM, slackPercent);
+                      const warn = c.category !== 'Fibra Óptica' && withSlack > CABLE_PERMANENT_LIMIT_M;
+                      const crit = c.category !== 'Fibra Óptica' && withSlack > CABLE_CHANNEL_LIMIT_M;
                       const stroke = isSel ? '#0B1B34' : crit ? '#DC2626' : c.color;
                       return (
                         <g
@@ -1042,6 +1957,7 @@ export function SmartPlanModule({
                               setSelectedCableId(c.id);
                               setSelectedNodeId(null);
                               setSelectedWallId(null);
+                              setSelectedTextId(null);
                             }
                           }}
                           className="cursor-pointer"
@@ -1057,9 +1973,9 @@ export function SmartPlanModule({
                           {fp.layers.labels && mid ? (
                             <g transform={`translate(${mid.x}, ${mid.y - 8})`}>
                               <rect
-                                x="-34"
+                                x="-36"
                                 y="-10"
-                                width="68"
+                                width="72"
                                 height="15"
                                 rx="3"
                                 fill={crit ? '#FEF2F2' : warn ? '#FFFBEB' : '#FFFFFF'}
@@ -1075,7 +1991,7 @@ export function SmartPlanModule({
                                 fill={crit ? '#DC2626' : warn ? '#92400E' : '#0B1B34'}
                                 fontFamily="IBM Plex Mono, monospace"
                               >
-                                {c.code} · {formatNumberBR(c.estimatedLengthM, 1)} m
+                                {c.code} · {formatNumberBR(withSlack, 1)} m
                               </text>
                             </g>
                           ) : null}
@@ -1110,42 +2026,44 @@ export function SmartPlanModule({
                       onPointerDown={(e) => handleNodePointerDown(e, n)}
                       className="cursor-pointer"
                     >
-                      {isCam ? (
-                        <g>
-                          <circle
-                            r="12"
-                            fill={isSel ? '#0284C7' : '#0B1B34'}
-                            stroke="#FFFFFF"
-                            strokeWidth="2"
-                          />
-                          <g transform={`rotate(${n.rotationDeg})`}>
-                            <polygon points="10,-5 19,0 10,5" fill={isSel ? '#0284C7' : '#0B1B34'} />
+                      <g transform={isCam ? undefined : `rotate(${n.rotationDeg || 0})`}>
+                        {isCam ? (
+                          <g>
+                            <circle
+                              r="12"
+                              fill={isSel ? '#0284C7' : '#0B1B34'}
+                              stroke="#FFFFFF"
+                              strokeWidth="2"
+                            />
+                            <g transform={`rotate(${n.rotationDeg})`}>
+                              <polygon points="10,-5 19,0 10,5" fill={isSel ? '#0284C7' : '#0B1B34'} />
+                            </g>
+                            <circle r="3.2" fill="#38BDF8" />
                           </g>
-                          <circle r="3.2" fill="#38BDF8" />
-                        </g>
-                      ) : n.type === 'switch' ? (
-                        <g>
-                          <rect x="-15" y="-11" width="30" height="22" rx="4" fill={isSel ? '#0284C7' : '#13294B'} stroke="#FFFFFF" strokeWidth="2" />
-                          <text y="3.5" textAnchor="middle" fontSize="8" fontWeight="700" fill="#FFFFFF" fontFamily="IBM Plex Mono, monospace">SW</text>
-                        </g>
-                      ) : n.type === 'rack' ? (
-                        <g>
-                          <rect x="-13" y="-16" width="26" height="32" rx="3" fill={isSel ? '#0284C7' : '#0B1B34'} stroke="#FFFFFF" strokeWidth="2" />
-                          <line x1="-8" y1="-8" x2="8" y2="-8" stroke="#38BDF8" strokeWidth="1.5" />
-                          <line x1="-8" y1="0" x2="8" y2="0" stroke="#38BDF8" strokeWidth="1.5" />
-                          <line x1="-8" y1="8" x2="8" y2="8" stroke="#38BDF8" strokeWidth="1.5" />
-                        </g>
-                      ) : n.type === 'nvr' ? (
-                        <g>
-                          <rect x="-17" y="-10" width="34" height="20" rx="3" fill={isSel ? '#0284C7' : '#059669'} stroke="#FFFFFF" strokeWidth="2" />
-                          <text y="3" textAnchor="middle" fontSize="7.5" fontWeight="700" fill="#FFFFFF" fontFamily="IBM Plex Mono, monospace">NVR</text>
-                        </g>
-                      ) : (
-                        <g>
-                          <circle r="8" fill={isSel ? '#0284C7' : '#64748B'} stroke="#FFFFFF" strokeWidth="2" />
-                          <text y="3" textAnchor="middle" fontSize="7" fontWeight="700" fill="#FFFFFF">P</text>
-                        </g>
-                      )}
+                        ) : n.type === 'switch' ? (
+                          <g>
+                            <rect x="-15" y="-11" width="30" height="22" rx="4" fill={isSel ? '#0284C7' : '#13294B'} stroke="#FFFFFF" strokeWidth="2" />
+                            <text y="3.5" textAnchor="middle" fontSize="8" fontWeight="700" fill="#FFFFFF" fontFamily="IBM Plex Mono, monospace">SW</text>
+                          </g>
+                        ) : n.type === 'rack' ? (
+                          <g>
+                            <rect x="-13" y="-16" width="26" height="32" rx="3" fill={isSel ? '#0284C7' : '#0B1B34'} stroke="#FFFFFF" strokeWidth="2" />
+                            <line x1="-8" y1="-8" x2="8" y2="-8" stroke="#38BDF8" strokeWidth="1.5" />
+                            <line x1="-8" y1="0" x2="8" y2="0" stroke="#38BDF8" strokeWidth="1.5" />
+                            <line x1="-8" y1="8" x2="8" y2="8" stroke="#38BDF8" strokeWidth="1.5" />
+                          </g>
+                        ) : n.type === 'nvr' ? (
+                          <g>
+                            <rect x="-17" y="-10" width="34" height="20" rx="3" fill={isSel ? '#0284C7' : '#059669'} stroke="#FFFFFF" strokeWidth="2" />
+                            <text y="3" textAnchor="middle" fontSize="7.5" fontWeight="700" fill="#FFFFFF" fontFamily="IBM Plex Mono, monospace">NVR</text>
+                          </g>
+                        ) : (
+                          <g>
+                            <circle r="8" fill={isSel ? '#0284C7' : '#64748B'} stroke="#FFFFFF" strokeWidth="2" />
+                            <text y="3" textAnchor="middle" fontSize="7" fontWeight="700" fill="#FFFFFF">P</text>
+                          </g>
+                        )}
+                      </g>
 
                       {fp.layers.labels ? (
                         <g transform="translate(0, 22)">
@@ -1171,7 +2089,6 @@ export function SmartPlanModule({
                         const approxW = Math.min(Math.max(96, labelText.length * 6.9 + 18), Math.max(96, rw - 24));
                         let lx = x + 16;
                         let ly = y + 24;
-                        // Avoid overlapping any equipment icon/label near the top-left corner of the room
                         const blocking = fp.nodes.find(
                           (n) =>
                             n.x >= x - 16 &&
@@ -1216,13 +2133,46 @@ export function SmartPlanModule({
                       })
                   : null}
 
-                {/* Free Text Notes */}
+                {/* Free Text Notes (selectable, draggable, editable, rotatable) */}
                 {fp.layers.labels
-                  ? fp.texts.map((t) => (
-                      <text key={t.id} x={t.x} y={t.y} fontSize="11.5" fontWeight="600" fill="#334155" fontFamily="Public Sans, sans-serif">
-                        {t.text}
-                      </text>
-                    ))
+                  ? fp.texts.map((t) => {
+                      const isSel = selectedTextId === t.id;
+                      const fs = t.fontSize || 12;
+                      const rot = t.rotationDeg || 0;
+                      const estW = Math.max(36, t.text.length * fs * 0.58 + 10);
+                      return (
+                        <g
+                          key={t.id}
+                          transform={`translate(${t.x}, ${t.y}) rotate(${rot})`}
+                          className={tool === 'select' ? 'cursor-move' : undefined}
+                          onPointerDown={(e) => handleTextPointerDown(e, t)}
+                        >
+                          {isSel ? (
+                            <rect
+                              x={-5}
+                              y={-fs}
+                              width={estW}
+                              height={fs + 7}
+                              rx="2"
+                              fill="rgba(2,132,199,0.08)"
+                              stroke="#0284C7"
+                              strokeWidth="1.2"
+                              strokeDasharray="4 2"
+                            />
+                          ) : null}
+                          <text
+                            x="0"
+                            y="0"
+                            fontSize={fs}
+                            fontWeight="600"
+                            fill={t.color || '#334155'}
+                            fontFamily="Public Sans, sans-serif"
+                          >
+                            {t.text}
+                          </text>
+                        </g>
+                      );
+                    })
                   : null}
 
                 {/* Scale Calibration Line */}
@@ -1263,8 +2213,8 @@ export function SmartPlanModule({
                 ) : null}
 
                 {/* Automatic Technical Legend inside the drawing (also appears in PDF A4/A3) */}
-                <g transform={`translate(16, ${fp.height - 86})`}>
-                  <rect width="275" height="72" rx="4" fill="rgba(255,255,255,0.95)" stroke="#CBD5E1" strokeWidth="1" />
+                <g transform={`translate(16, ${Math.max(16, fp.height - 86)})`} pointerEvents="none">
+                  <rect width="286" height="72" rx="4" fill="rgba(255,255,255,0.95)" stroke="#CBD5E1" strokeWidth="1" />
                   <text x="10" y="16" fontSize="9.5" fontWeight="700" fill="#0B1B34" fontFamily="Manrope, sans-serif">
                     LEGENDA TÉCNICA AUTOMÁTICA
                   </text>
@@ -1277,7 +2227,7 @@ export function SmartPlanModule({
                   <line x1="115" y1="48" x2="132" y2="48" stroke="#0284C7" strokeWidth="2.2" />
                   <text x="137" y="51" fontSize="8.5" fill="#334155">Cabos ({formatIntBR(fp.cables.length)} · {formatNumberBR(totalPlanCablesM, 1)} m)</text>
                   <text x="10" y="65" fontSize="7.5" fill="#64748B" fontFamily="IBM Plex Mono, monospace">
-                    Escala: {fp.scaleMetersPerPx ? `${formatNumberBR(1 / fp.scaleMetersPerPx, 1)} px = 1 m` : 'Não calibrada'} · NDS SMART PLAN
+                    Escala: {fp.scaleMetersPerPx ? `${formatNumberBR(1 / fp.scaleMetersPerPx, 1)} px = 1 m` : 'Não calibrada'} · {formatNumberBR(planWidthM, 1)} × {formatNumberBR(planHeightM, 1)} m
                   </text>
                 </g>
               </svg>
@@ -1286,7 +2236,7 @@ export function SmartPlanModule({
         </div>
 
         {/* Right contextual inspector panel */}
-        <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-5 overflow-y-auto max-h-[720px]">
+        <div className={`bg-white border border-slate-200 rounded-lg p-4 space-y-5 overflow-y-auto ${isFullscreen ? 'min-h-0 h-full' : 'max-h-[720px]'}`}>
           {selectedNode ? (
             <div className="space-y-3">
               <div className="flex items-center justify-between border-b border-slate-100 pb-2">
@@ -1294,20 +2244,22 @@ export function SmartPlanModule({
                   <div className="font-mono text-xs font-bold text-[#0284C7]">{selectedNode.code}</div>
                   <h3 className="font-display text-sm font-bold text-[#0B1B34]">Propriedades do Equipamento</h3>
                 </div>
-                <button
-                  onClick={() => {
-                    onChangeFloorPlan({
-                      ...fp,
-                      nodes: fp.nodes.filter((n) => n.id !== selectedNode.id),
-                      cables: fp.cables.filter((c) => c.fromNodeId !== selectedNode.id && c.toNodeId !== selectedNode.id),
-                    });
-                    setSelectedNodeId(null);
-                  }}
-                  className="text-red-600 hover:text-red-800 p-1 cursor-pointer"
-                  title="Excluir item"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={handleDuplicateSelected}
+                    className="text-slate-600 hover:text-[#0B1B34] p-1 cursor-pointer"
+                    title="Duplicar item (Ctrl+D)"
+                  >
+                    <Copy className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={handleDeleteSelected}
+                    className="text-red-600 hover:text-red-800 p-1 cursor-pointer"
+                    title="Excluir item (Del)"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
               <label className="block text-xs">
                 <span className="text-slate-600 font-medium">Identificação / Nome</span>
@@ -1323,6 +2275,20 @@ export function SmartPlanModule({
                   className={`${inputCls} font-mono mt-1`}
                   value={selectedNode.code}
                   onChange={(e) => updateSelectedNode({ code: e.target.value })}
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="flex justify-between text-slate-600 font-medium">
+                  <span>Rotação</span>
+                  <span className="font-mono">{selectedNode.rotationDeg || 0}°</span>
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={359}
+                  value={selectedNode.rotationDeg || 0}
+                  onChange={(e) => updateSelectedNode({ rotationDeg: Number(e.target.value) })}
+                  className="w-full mt-1"
                 />
               </label>
               {selectedNode.type === 'camera' ? (
@@ -1362,20 +2328,6 @@ export function SmartPlanModule({
                   </label>
                   <label className="block text-xs">
                     <span className="flex justify-between text-slate-600 font-medium">
-                      <span>Rotação</span>
-                      <span className="font-mono">{selectedNode.rotationDeg}°</span>
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={359}
-                      value={selectedNode.rotationDeg}
-                      onChange={(e) => updateSelectedNode({ rotationDeg: Number(e.target.value) })}
-                      className="w-full mt-1"
-                    />
-                  </label>
-                  <label className="block text-xs">
-                    <span className="flex justify-between text-slate-600 font-medium">
                       <span>Abertura FOV</span>
                       <span className="font-mono">{selectedNode.fovAngleDeg}°</span>
                     </span>
@@ -1391,7 +2343,7 @@ export function SmartPlanModule({
                   <label className="block text-xs">
                     <span className="flex justify-between text-slate-600 font-medium">
                       <span>Alcance Visual</span>
-                      <span className="font-mono">{selectedNode.fovRangeM} m</span>
+                      <span className="font-mono">{formatNumberBR(selectedNode.fovRangeM, 0)} m</span>
                     </span>
                     <input
                       type="range"
@@ -1402,10 +2354,239 @@ export function SmartPlanModule({
                       className="w-full mt-1"
                     />
                   </label>
+                  {selectedCameraSummary && selectedCameraSummary.source !== 'none' ? (
+                    <div
+                      className={`rounded-md border p-2.5 text-xs space-y-1 ${
+                        selectedCameraSummary.crit100
+                          ? 'bg-red-50 border-red-300 text-red-900'
+                          : selectedCameraSummary.warn90
+                          ? 'bg-amber-50 border-amber-300 text-amber-900'
+                          : 'bg-sky-50 border-sky-200 text-[#0B1B34]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-semibold">
+                        <span>{selectedCameraSummary.source === 'drawn' ? 'Cabo Traçado' : 'Distância Estimada'}</span>
+                        <span className="font-mono">{formatNumberBR(selectedCameraSummary.withSlackM, 1)} m</span>
+                      </div>
+                      <div className="text-[11px] opacity-85">
+                        Destino: <strong>{selectedCameraSummary.targetNode?.code || 'Switch'}</strong> · Base {formatNumberBR(selectedCameraSummary.baseM, 1)} m + folga {formatNumberBR(slackPercent, 0)}%
+                      </div>
+                      {selectedCameraSummary.crit100 ? (
+                        <div className="text-[11px] font-semibold">ALERTA: excede limite de canal de 100 m!</div>
+                      ) : selectedCameraSummary.warn90 ? (
+                        <div className="text-[11px] font-semibold">Atenção: excede enlace permanente de 90 m.</div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </>
               ) : null}
               <button className={`${btnSecondaryCls} w-full`} onClick={() => setSelectedNodeId(null)}>
-                Voltar às Camadas e Bandeja
+                Voltar às Camadas e Planta
+              </button>
+            </div>
+          ) : selectedWall ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <div>
+                  <div className="font-mono text-xs font-bold text-[#0284C7]">
+                    {selectedWall.kind === 'room' ? 'AMBIENTE' : 'PAREDE'}
+                  </div>
+                  <h3 className="font-display text-sm font-bold text-[#0B1B34]">
+                    {selectedWall.kind === 'room' ? 'Editar Ambiente / Cômodo' : 'Editar Parede'}
+                  </h3>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={handleDuplicateSelected}
+                    className="text-slate-600 hover:text-[#0B1B34] p-1 cursor-pointer"
+                    title="Duplicar (Ctrl+D)"
+                  >
+                    <Copy className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={handleDeleteSelected}
+                    className="text-red-600 hover:text-red-800 p-1 cursor-pointer"
+                    title="Excluir (Del)"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {selectedWall.kind === 'room' ? (
+                <>
+                  <label className="block text-xs">
+                    <span className="text-slate-600 font-medium">Nome do Ambiente</span>
+                    <input
+                      className={`${inputCls} mt-1`}
+                      value={selectedWall.label || ''}
+                      onChange={(e) => updateSelectedWall({ label: e.target.value })}
+                    />
+                  </label>
+                  <label className="block text-xs">
+                    <span className="text-slate-600 font-medium">Tipo de Ambiente</span>
+                    <select
+                      className={`${inputCls} mt-1`}
+                      value={selectedWall.roomType || 'comum'}
+                      onChange={(e) => {
+                        const rt = e.target.value as FloorRoomType;
+                        const preset = getRoomPreset(rt);
+                        updateSelectedWall({ roomType: rt, color: preset.color });
+                      }}
+                    >
+                      {ROOM_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>{p.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <div>
+                    <span className="block text-xs text-slate-600 font-medium mb-1.5">Cor do Piso</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ROOM_PRESETS.map((p) => (
+                        <button
+                          key={p.id}
+                          title={p.label}
+                          onClick={() => updateSelectedWall({ color: p.color })}
+                          className={`w-6 h-6 rounded border-2 cursor-pointer ${
+                            (selectedWall.color || getRoomPreset(selectedWall.roomType).color) === p.color
+                              ? 'border-[#0B1B34] scale-110'
+                              : 'border-slate-300'
+                          }`}
+                          style={{ backgroundColor: p.color }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block text-xs">
+                      <span className="text-slate-600 font-medium">Largura (m)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0.5}
+                        className={`${inputCls} font-mono mt-1`}
+                        value={Number((Math.abs(selectedWall.x2 - selectedWall.x1) * mPerPx).toFixed(2))}
+                        onChange={(e) => {
+                          const wM = Number(e.target.value);
+                          if (!Number.isFinite(wM) || wM < 0.5) return;
+                          const minX = Math.min(selectedWall.x1, selectedWall.x2);
+                          updateSelectedWall({ x1: minX, x2: minX + wM * pxPerM });
+                        }}
+                      />
+                    </label>
+                    <label className="block text-xs">
+                      <span className="text-slate-600 font-medium">Comprimento (m)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        min={0.5}
+                        className={`${inputCls} font-mono mt-1`}
+                        value={Number((Math.abs(selectedWall.y2 - selectedWall.y1) * mPerPx).toFixed(2))}
+                        onChange={(e) => {
+                          const hM = Number(e.target.value);
+                          if (!Number.isFinite(hM) || hM < 0.5) return;
+                          const minY = Math.min(selectedWall.y1, selectedWall.y2);
+                          updateSelectedWall({ y1: minY, y2: minY + hM * pxPerM });
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono">
+                    Área: {formatNumberBR((Math.abs(selectedWall.x2 - selectedWall.x1) * Math.abs(selectedWall.y2 - selectedWall.y1)) * mPerPx * mPerPx, 1)} m²
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-2 text-xs">
+                  <div className="font-mono text-lg font-bold text-[#0B1B34]">
+                    {formatNumberBR(selectedWallLengthM, 2)} m
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Arraste as alças azuis nas extremidades para ajustar o comprimento/ângulo, ou arraste a parede para mover.
+                  </p>
+                </div>
+              )}
+
+              <button className={`${btnSecondaryCls} w-full`} onClick={() => setSelectedWallId(null)}>
+                Concluir Edição
+              </button>
+            </div>
+          ) : selectedText ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <div>
+                  <div className="font-mono text-xs font-bold text-[#0284C7]">TEXTO</div>
+                  <h3 className="font-display text-sm font-bold text-[#0B1B34]">Editar Anotação</h3>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={handleDuplicateSelected}
+                    className="text-slate-600 hover:text-[#0B1B34] p-1 cursor-pointer"
+                    title="Duplicar (Ctrl+D)"
+                  >
+                    <Copy className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={handleDeleteSelected}
+                    className="text-red-600 hover:text-red-800 p-1 cursor-pointer"
+                    title="Excluir (Del)"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <label className="block text-xs">
+                <span className="text-slate-600 font-medium">Conteúdo</span>
+                <input
+                  className={`${inputCls} mt-1`}
+                  value={selectedText.text}
+                  onChange={(e) => updateSelectedText({ text: e.target.value })}
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="flex justify-between text-slate-600 font-medium">
+                  <span>Tamanho da fonte</span>
+                  <span className="font-mono">{selectedText.fontSize || 12} px</span>
+                </span>
+                <input
+                  type="range"
+                  min={8}
+                  max={28}
+                  value={selectedText.fontSize || 12}
+                  onChange={(e) => updateSelectedText({ fontSize: Number(e.target.value) })}
+                  className="w-full mt-1"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="flex justify-between text-slate-600 font-medium">
+                  <span>Rotação</span>
+                  <span className="font-mono">{selectedText.rotationDeg || 0}°</span>
+                </span>
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  value={selectedText.rotationDeg || 0}
+                  onChange={(e) => updateSelectedText({ rotationDeg: Number(e.target.value) })}
+                  className="w-full mt-1"
+                />
+              </label>
+              <div>
+                <span className="block text-xs text-slate-600 font-medium mb-1.5">Cor</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {['#0B1B34', '#334155', '#0284C7', '#DC2626', '#059669', '#D97706'].map((col) => (
+                    <button
+                      key={col}
+                      onClick={() => updateSelectedText({ color: col })}
+                      className={`w-5 h-5 rounded-full border-2 cursor-pointer ${
+                        (selectedText.color || '#334155') === col ? 'border-[#0B1B34] scale-110' : 'border-white'
+                      }`}
+                      style={{ backgroundColor: col }}
+                    />
+                  ))}
+                </div>
+              </div>
+              <button className={`${btnSecondaryCls} w-full`} onClick={() => setSelectedTextId(null)}>
+                Concluir Edição
               </button>
             </div>
           ) : selectedCable ? (
@@ -1416,20 +2597,25 @@ export function SmartPlanModule({
                   <h3 className="font-display text-sm font-bold text-[#0B1B34]">Trecho de Cabeamento</h3>
                 </div>
                 <button
-                  onClick={() => {
-                    onChangeFloorPlan({ ...fp, cables: fp.cables.filter((c) => c.id !== selectedCable.id) });
-                    setSelectedCableId(null);
-                  }}
+                  onClick={handleDeleteSelected}
                   className="text-red-600 hover:text-red-800 p-1 cursor-pointer"
+                  title="Excluir cabo (Del)"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
               <div className="font-mono text-lg font-bold text-[#0B1B34]">
-                {formatNumberBR(selectedCable.estimatedLengthM, 1)} m
+                {formatNumberBR(
+                  selectedCable.category === 'Fibra Óptica'
+                    ? selectedCable.estimatedLengthM
+                    : applySlack(selectedCable.estimatedLengthM, slackPercent),
+                  1
+                )}{' '}
+                m
               </div>
               <p className="text-[11px] text-slate-500">
-                Inclui subida/descida ({formatNumberBR(project.cabling.verticalDropM, 1)} m × 2) e terminações ({formatNumberBR(project.cabling.terminationAllowanceM, 1)} m × 2).
+                Base: {formatNumberBR(selectedCable.estimatedLengthM, 1)} m (inclui subida/descida {formatNumberBR(project.cabling.verticalDropM, 1)} m × 2 e terminações {formatNumberBR(project.cabling.terminationAllowanceM, 1)} m × 2)
+                {selectedCable.category !== 'Fibra Óptica' ? ` + folga ${formatNumberBR(slackPercent, 0)}%.` : '.'}
               </p>
               <label className="block text-xs">
                 <span className="text-slate-600 font-medium">Tipo</span>
@@ -1466,8 +2652,65 @@ export function SmartPlanModule({
             </div>
           ) : (
             <>
+              {/* Floor Plan Dimensions Control */}
+              <div className="space-y-2">
+                <h3 className="font-display text-sm font-bold text-[#0B1B34]">Dimensões da Planta (m)</h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block text-[11px]">
+                    <span className="text-slate-500 font-medium">Largura (m)</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      className={`${inputCls} font-mono mt-1`}
+                      value={planWidthInput}
+                      onChange={(e) => setPlanWidthInput(e.target.value)}
+                    />
+                  </label>
+                  <label className="block text-[11px]">
+                    <span className="text-slate-500 font-medium">Comprimento (m)</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      className={`${inputCls} font-mono mt-1`}
+                      value={planHeightInput}
+                      onChange={(e) => setPlanHeightInput(e.target.value)}
+                    />
+                  </label>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex rounded border border-slate-200 overflow-hidden text-[11px]">
+                    <button
+                      onClick={() => applyGridSizeM(0.5)}
+                      className={`px-2 py-1 cursor-pointer ${
+                        Math.abs(fp.gridSizePx * mPerPx - 0.5) < 0.15
+                          ? 'bg-[#0B1B34] text-white'
+                          : 'bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      Grade 0,5 m
+                    </button>
+                    <button
+                      onClick={() => applyGridSizeM(1)}
+                      className={`px-2 py-1 border-l border-slate-200 cursor-pointer ${
+                        Math.abs(fp.gridSizePx * mPerPx - 1) < 0.25
+                          ? 'bg-[#0B1B34] text-white'
+                          : 'bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      1,0 m
+                    </button>
+                  </div>
+                  <button
+                    className={`${btnSecondaryCls} px-2.5 py-1 text-xs`}
+                    onClick={handleApplyPlanDimensions}
+                  >
+                    Aplicar
+                  </button>
+                </div>
+              </div>
+
               {/* Camera Tray */}
-              <div>
+              <div className="border-t border-slate-100 pt-4">
                 <h3 className="font-display text-sm font-bold text-[#0B1B34] mb-1">Câmeras Não Posicionadas</h3>
                 <p className="text-[11px] text-slate-500 mb-2">
                   Clique em um grupo e depois clique na planta para posicionar rapidamente.
@@ -1493,6 +2736,68 @@ export function SmartPlanModule({
                         <div className="text-[11px] text-slate-500 font-mono">
                           {remaining} restante(s) · {group.cameraType}
                         </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Cable Distances Summary (Real vs Estimated Orthogonal) */}
+              <div className="border-t border-slate-100 pt-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold text-[#0B1B34]">Distâncias até Switch/Rack</h3>
+                  {over90Count > 0 ? (
+                    <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+                      {over90Count} &gt; 90 m
+                    </span>
+                  ) : null}
+                </div>
+                {onChangeSlackPercent ? (
+                  <label className="flex items-center justify-between text-[11px] text-slate-600">
+                    <span>Folga / sobra de cabo (%)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={40}
+                      step={1}
+                      className="w-16 rounded border border-slate-300 px-1.5 py-0.5 font-mono text-xs text-right bg-white"
+                      value={slackPercent}
+                      onChange={(e) => {
+                        const v = Math.max(0, Math.min(40, Number(e.target.value) || 0));
+                        onChangeSlackPercent(v);
+                      }}
+                    />
+                  </label>
+                ) : null}
+                {cameraLinkSummaries.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">Posicione câmeras na planta para calcular distâncias.</p>
+                ) : (
+                  <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                    {cameraLinkSummaries.map((s) => (
+                      <button
+                        key={s.cam.id}
+                        onClick={() => {
+                          setSelectedNodeId(s.cam.id);
+                          setSelectedCableId(null);
+                          setSelectedWallId(null);
+                          setSelectedTextId(null);
+                        }}
+                        className={`w-full flex items-center justify-between text-[11px] px-2 py-1 rounded border cursor-pointer ${
+                          s.crit100
+                            ? 'bg-red-50 border-red-200 text-red-800'
+                            : s.warn90
+                            ? 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="font-mono font-semibold truncate">
+                          {s.cam.code} → {s.targetNode ? s.targetNode.code : '—'}
+                        </span>
+                        <span className="font-mono shrink-0 ml-2">
+                          {s.source === 'none'
+                            ? 'sem SW'
+                            : `${formatNumberBR(s.withSlackM, 1)} m${s.source === 'estimated' ? ' (est.)' : ''}`}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -1571,12 +2876,12 @@ export function SmartPlanModule({
               <div className="border-t border-slate-100 pt-4 text-xs space-y-1.5">
                 <div className="flex justify-between">
                   <span className="text-slate-500">Câmeras na planta</span>
-                  <span className="font-mono font-semibold text-[#0B1B34]">{camNodes.length}</span>
+                  <span className="font-mono font-semibold text-[#0B1B34]">{formatIntBR(camNodes.length)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Switches / Racks / NVRs</span>
                   <span className="font-mono font-semibold text-[#0B1B34]">
-                    {fp.nodes.filter((n) => n.type !== 'camera').length}
+                    {formatIntBR(infraTargets.length)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -1596,6 +2901,98 @@ export function SmartPlanModule({
           )}
         </div>
       </div>
+
+      {/* In-app modal: Nova Planta em Branco */}
+      {blankModalOpen ? (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-lg bg-white border border-slate-200 shadow-xl p-5 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0B1B34]">Nova Planta em Branco</h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Defina as dimensões reais em metros para desenhar do zero sem imagem de fundo.
+                </p>
+              </div>
+              <button
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                onClick={() => setBlankModalOpen(false)}
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {hasExistingContent ? (
+              <div className="rounded-md bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
+                <span>
+                  A planta atual deste projeto já possui elementos desenhados ou imagem de fundo. Ao continuar, ela será substituída por uma nova grade em branco apenas neste projeto.
+                </span>
+              </div>
+            ) : null}
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs">
+                <span className="text-slate-600 font-medium">Largura (metros)</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  className={`${inputCls} font-mono mt-1`}
+                  value={blankWidthM}
+                  onChange={(e) => setBlankWidthM(e.target.value)}
+                  placeholder="20"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-slate-600 font-medium">Comprimento (metros)</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  className={`${inputCls} font-mono mt-1`}
+                  value={blankHeightM}
+                  onChange={(e) => setBlankHeightM(e.target.value)}
+                  placeholder="12"
+                />
+              </label>
+            </div>
+
+            <div className="text-xs">
+              <span className="block text-slate-600 font-medium mb-1.5">Grade de precisão</span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => setBlankGridM('0.5')}
+                  className={`rounded-md border px-3 py-2 text-xs font-medium cursor-pointer ${
+                    blankGridM === '0.5'
+                      ? 'bg-[#0B1B34] text-white border-[#0B1B34]'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  0,5 m (detalhado)
+                </button>
+                <button
+                  onClick={() => setBlankGridM('1')}
+                  className={`rounded-md border px-3 py-2 text-xs font-medium cursor-pointer ${
+                    blankGridM === '1'
+                      ? 'bg-[#0B1B34] text-white border-[#0B1B34]'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  1,0 m (padrão)
+                </button>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button className={btnSecondaryCls} onClick={() => setBlankModalOpen(false)}>
+                Cancelar
+              </button>
+              <button className={btnPrimaryCls} onClick={handleCreateBlankPlan}>
+                {hasExistingContent ? 'Substituir e Criar' : 'Criar Planta'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

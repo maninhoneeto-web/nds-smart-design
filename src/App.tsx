@@ -41,6 +41,7 @@ import {
   saveClient,
   saveEquipmentItem,
   saveProject,
+  saveProjectLocal,
   saveProposal,
 } from './lib/repository';
 import type {
@@ -110,7 +111,19 @@ function WorkspaceShell() {
 
   const topologySvgRef = useRef<SVGSVGElement | null>(null);
   const offscreenTopoRef = useRef<SVGSVGElement | null>(null);
-  const autosaveTimerRef = useRef<number | null>(null);
+  const localAutosaveTimerRef = useRef<number | null>(null);
+  const cloudAutosaveTimerRef = useRef<number | null>(null);
+  const pendingSaveRef = useRef<ProjectRecord | null>(null);
+  const projectsRef = useRef<ProjectRecord[]>(projects);
+  const activeProjectIdRef = useRef<string>(activeProject.id);
+
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
+
+  useEffect(() => {
+    activeProjectIdRef.current = activeProject.id;
+  }, [activeProject.id]);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -300,21 +313,28 @@ function WorkspaceShell() {
             const syncedClientId = await syncClientFromProject(proj, false);
             if (syncedClientId && syncedClientId !== proj.clientId) {
               projectToSave = { ...proj, clientId: syncedClientId };
-              setActiveProject((prev) =>
-                prev.id === proj.id ? { ...prev, clientId: syncedClientId } : prev
-              );
+              if (activeProjectIdRef.current === proj.id) {
+                setActiveProject((prev) =>
+                  prev.id === proj.id ? { ...prev, clientId: syncedClientId } : prev
+                );
+              }
             }
           } catch (clientErr) {
             console.warn('Falha ao sincronizar cliente:', clientErr);
           }
         }
-        const exists = projects.some((p) => p.id === projectToSave.id);
+        const exists = projectsRef.current.some((p) => p.id === projectToSave.id);
         const saved = await saveProject(uid, projectToSave, !exists);
         setProjects((prev) => {
           const idx = prev.findIndex((p) => p.id === saved.id);
           return idx >= 0 ? prev.map((p, i) => (i === idx ? saved : p)) : [saved, ...prev];
         });
-        setDirty(false);
+        if (pendingSaveRef.current?.id === saved.id) {
+          pendingSaveRef.current = null;
+        }
+        if (activeProjectIdRef.current === saved.id) {
+          setDirty(false);
+        }
         const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
         setLastSavedAt(hora);
         if (!silent) {
@@ -331,7 +351,37 @@ function WorkspaceShell() {
         setSaving(false);
       }
     },
-    [notify, projects, syncClientFromProject, user?.uid]
+    [notify, syncClientFromProject, user?.uid]
+  );
+
+  const clearAutosaveTimers = useCallback(() => {
+    if (localAutosaveTimerRef.current) {
+      window.clearTimeout(localAutosaveTimerRef.current);
+      localAutosaveTimerRef.current = null;
+    }
+    if (cloudAutosaveTimerRef.current) {
+      window.clearTimeout(cloudAutosaveTimerRef.current);
+      cloudAutosaveTimerRef.current = null;
+    }
+  }, []);
+
+  const flushPendingSave = useCallback(
+    (skipProjectId?: string) => {
+      clearAutosaveTimers();
+      const pending = pendingSaveRef.current;
+      pendingSaveRef.current = null;
+      if (!pending || pending.id === skipProjectId) return;
+      if (!user?.uid) {
+        const saved = saveProjectLocal(pending);
+        setProjects((prev) => {
+          const idx = prev.findIndex((p) => p.id === saved.id);
+          return idx >= 0 ? prev.map((p, i) => (i === idx ? saved : p)) : [saved, ...prev];
+        });
+      } else {
+        void persistCurrentProject(pending, true);
+      }
+    },
+    [clearAutosaveTimers, persistCurrentProject, user?.uid]
   );
 
   const handleExportBackup = useCallback(async () => {
@@ -347,6 +397,7 @@ function WorkspaceShell() {
   const handleImportBackup = useCallback(
     async (file: File) => {
       try {
+        flushPendingSave();
         const { project: imported, hasBackground } = await importFullProjectBundle(file, user?.uid ?? null);
         const saved = await saveProject(user?.uid ?? null, imported, true);
         setProjects((prev) => [saved, ...prev]);
@@ -365,27 +416,55 @@ function WorkspaceShell() {
     [notify, user?.uid]
   );
 
-  // Update active project + debounced save (>= 1.8s so drags/keystrokes never spam Firestore writes)
+  // Fast 500 ms local autosave + consolidated 1800 ms Firestore sync (protects write quotas while dragging)
   const updateActiveProject = useCallback(
     (updater: (prev: ProjectRecord) => ProjectRecord) => {
       setActiveProject((prev) => {
         const next = updater(prev);
+        pendingSaveRef.current = next;
         setDirty(true);
-        if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
-        autosaveTimerRef.current = window.setTimeout(() => {
-          persistCurrentProject(next, true);
-        }, 1800);
+
+        if (localAutosaveTimerRef.current) window.clearTimeout(localAutosaveTimerRef.current);
+        localAutosaveTimerRef.current = window.setTimeout(() => {
+          const target = pendingSaveRef.current;
+          if (!target || target.id !== next.id) return;
+          if (!user?.uid) {
+            const saved = saveProjectLocal(target);
+            setProjects((curr) => {
+              const idx = curr.findIndex((p) => p.id === saved.id);
+              return idx >= 0 ? curr.map((p, i) => (i === idx ? saved : p)) : [saved, ...curr];
+            });
+            pendingSaveRef.current = null;
+            if (activeProjectIdRef.current === saved.id) {
+              setDirty(false);
+              setLastSavedAt(
+                new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+              );
+            }
+          }
+        }, 500);
+
+        if (user?.uid) {
+          if (cloudAutosaveTimerRef.current) window.clearTimeout(cloudAutosaveTimerRef.current);
+          cloudAutosaveTimerRef.current = window.setTimeout(() => {
+            const target = pendingSaveRef.current;
+            if (target && target.id === next.id) {
+              void persistCurrentProject(target, true);
+            }
+          }, 1800);
+        }
+
         return next;
       });
     },
-    [persistCurrentProject]
+    [persistCurrentProject, user?.uid]
   );
 
   useEffect(() => {
     return () => {
-      if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
+      clearAutosaveTimers();
     };
-  }, []);
+  }, [clearAutosaveTimers]);
 
   const handleLoginGoogle = async () => {
     try {
@@ -398,11 +477,13 @@ function WorkspaceShell() {
   };
 
   const handleLogout = async () => {
+    flushPendingSave();
     await signOut(auth);
     notify('Sessão encerrada. Modo local ativo.');
   };
 
   const handleNewProject = async () => {
+    flushPendingSave();
     const fresh = createNewProject(user?.uid || 'local');
     setActiveProject(fresh);
     setProjects((prev) => [fresh, ...prev]);
@@ -413,6 +494,7 @@ function WorkspaceShell() {
   };
 
   const handleDuplicateProject = async (source: ProjectRecord = activeProject) => {
+    flushPendingSave();
     const now = new Date().toISOString();
     const copy: ProjectRecord = {
       ...JSON.parse(JSON.stringify(source)),
@@ -430,6 +512,7 @@ function WorkspaceShell() {
   };
 
   const handleDeleteProject = async (id: string) => {
+    flushPendingSave(id);
     await removeProject(user?.uid ?? null, id);
     setProjects((prev) => {
       const next = prev.filter((p) => p.id !== id);
@@ -788,6 +871,9 @@ function WorkspaceShell() {
                   project={activeProject}
                   onChangeFloorPlan={(next) => updateActiveProject((p) => ({ ...p, floorPlan: next }))}
                   onSyncProjectFromPlan={handleSyncProjectFromPlan}
+                  onChangeSlackPercent={(slackPercent) =>
+                    updateActiveProject((p) => ({ ...p, cabling: { ...p.cabling, slackPercent } }))
+                  }
                 />
               )}
               {activeTab === 'diagnostics' && <DiagnosticsModule calc={calc} />}
@@ -809,6 +895,7 @@ function WorkspaceShell() {
                   proposals={proposals}
                   isCloud={Boolean(user)}
                   onSelectProject={(p) => {
+                    flushPendingSave();
                     setActiveProject(p);
                     setActiveTab('overview');
                     setDirty(false);
