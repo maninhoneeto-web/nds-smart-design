@@ -15,6 +15,10 @@ export function createEmptyFloorPlan(): FloorPlanState {
     scaleMetersPerPx: 0.04, // default 25 px = 1 m (user can calibrate in 2 clicks)
     gridSizePx: 25,
     snapToGrid: true,
+    iconScale: 0.62,
+    fovMode: 'selected',
+    legendVisible: true,
+    legendPosition: 'bottom-left',
     walls: [],
     nodes: [],
     cables: [],
@@ -64,7 +68,7 @@ export function createNewProject(ownerId = 'local'): ProjectRecord {
         cameraType: 'Bullet',
         powerMethod: 'PoE',
         fovAngleDeg: 85,
-        fovRangeM: 18,
+        fovRangeM: 5,
       },
       {
         id: makeId('grp'),
@@ -80,7 +84,7 @@ export function createNewProject(ownerId = 'local'): ProjectRecord {
         cameraType: 'Dome',
         powerMethod: 'PoE',
         fovAngleDeg: 95,
-        fovRangeM: 12,
+        fovRangeM: 5,
       },
     ],
     cabling: {
@@ -198,7 +202,7 @@ export function createSampleProject(ownerId = 'local'): ProjectRecord {
       cameraType: 'Bullet',
       powerMethod: 'PoE',
       fovAngleDeg: 82,
-      fovRangeM: 18,
+      fovRangeM: 6,
     },
     {
       id: grpInt,
@@ -214,7 +218,7 @@ export function createSampleProject(ownerId = 'local'): ProjectRecord {
       cameraType: 'Dome',
       powerMethod: 'PoE',
       fovAngleDeg: 95,
-      fovRangeM: 11,
+      fovRangeM: 5,
     },
     {
       id: grpPtz,
@@ -230,7 +234,7 @@ export function createSampleProject(ownerId = 'local'): ProjectRecord {
       cameraType: 'PTZ',
       powerMethod: 'PoE+',
       fovAngleDeg: 65,
-      fovRangeM: 25,
+      fovRangeM: 8,
     },
   ];
   base.switches = [
@@ -273,11 +277,11 @@ export function createSampleProject(ownerId = 'local'): ProjectRecord {
       { id: 'n-rack-1', code: 'RACK-01', type: 'rack', x: 950, y: 525, rotationDeg: 0, fovAngleDeg: 0, fovRangeM: 0, label: 'Rack Principal' },
       { id: 'n-sw-1', code: 'SW-01', type: 'switch', x: 900, y: 525, rotationDeg: 0, fovAngleDeg: 0, fovRangeM: 0, label: 'SW-POE-01 (24P)' },
       { id: 'n-nvr-1', code: 'NVR-01', type: 'nvr', x: 990, y: 525, rotationDeg: 0, fovAngleDeg: 0, fovRangeM: 0, label: 'NVR 32ch RAID 5' },
-      { id: 'n-cam-1', code: 'CAM-01', type: 'camera', x: 150, y: 150, rotationDeg: 45, fovAngleDeg: 82, fovRangeM: 14, cameraGroupId: grpExt, cameraType: 'Bullet', switchId: swId, powerWatts: 12, bitrateMbps: 4, label: 'Entrada Principal' },
-      { id: 'n-cam-2', code: 'CAM-02', type: 'camera', x: 150, y: 600, rotationDeg: 315, fovAngleDeg: 82, fovRangeM: 14, cameraGroupId: grpExt, cameraType: 'Bullet', switchId: swId, powerWatts: 12, bitrateMbps: 4, label: 'Acesso Lateral' },
-      { id: 'n-cam-3', code: 'CAM-03', type: 'camera', x: 450, y: 150, rotationDeg: 65, fovAngleDeg: 95, fovRangeM: 11, cameraGroupId: grpInt, cameraType: 'Dome', switchId: swId, powerWatts: 9, bitrateMbps: 3, label: 'Recepção' },
-      { id: 'n-cam-4', code: 'CAM-04', type: 'camera', x: 700, y: 400, rotationDeg: 220, fovAngleDeg: 95, fovRangeM: 10, cameraGroupId: grpInt, cameraType: 'Dome', switchId: swId, powerWatts: 9, bitrateMbps: 3, label: 'Corredor Central' },
-      { id: 'n-cam-5', code: 'CAM-05', type: 'camera', x: 1025, y: 150, rotationDeg: 135, fovAngleDeg: 65, fovRangeM: 18, cameraGroupId: grpPtz, cameraType: 'PTZ', switchId: swId, powerWatts: 22, bitrateMbps: 6, label: 'PTZ Estacionamento' },
+      { id: 'n-cam-1', code: 'CAM-01', type: 'camera', x: 150, y: 150, rotationDeg: 45, fovAngleDeg: 82, fovRangeM: 5, cameraGroupId: grpExt, cameraType: 'Bullet', switchId: swId, powerWatts: 12, bitrateMbps: 4, label: 'Entrada Principal' },
+      { id: 'n-cam-2', code: 'CAM-02', type: 'camera', x: 150, y: 600, rotationDeg: 315, fovAngleDeg: 82, fovRangeM: 5, cameraGroupId: grpExt, cameraType: 'Bullet', switchId: swId, powerWatts: 12, bitrateMbps: 4, label: 'Acesso Lateral' },
+      { id: 'n-cam-3', code: 'CAM-03', type: 'camera', x: 450, y: 150, rotationDeg: 65, fovAngleDeg: 95, fovRangeM: 5, cameraGroupId: grpInt, cameraType: 'Dome', switchId: swId, powerWatts: 9, bitrateMbps: 3, label: 'Recepção' },
+      { id: 'n-cam-4', code: 'CAM-04', type: 'camera', x: 700, y: 400, rotationDeg: 220, fovAngleDeg: 95, fovRangeM: 5, cameraGroupId: grpInt, cameraType: 'Dome', switchId: swId, powerWatts: 9, bitrateMbps: 3, label: 'Corredor Central' },
+      { id: 'n-cam-5', code: 'CAM-05', type: 'camera', x: 1025, y: 150, rotationDeg: 135, fovAngleDeg: 65, fovRangeM: 7, cameraGroupId: grpPtz, cameraType: 'PTZ', switchId: swId, powerWatts: 22, bitrateMbps: 6, label: 'PTZ Estacionamento' },
     ],
     cables: [
       { id: 'c-1', code: 'CAB-01', fromNodeId: 'n-cam-1', toNodeId: 'n-sw-1', points: [{ x: 150, y: 150 }, { x: 150, y: 125 }, { x: 900, y: 125 }, { x: 900, y: 525 }], color: '#0284C7', category: 'Cat6', lengthPx: 1175, estimatedLengthM: 58.1 },

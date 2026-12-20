@@ -132,10 +132,16 @@ export interface FloorWall {
   roomType?: FloorRoomType;
 }
 
+export type FloorNodeType = 'camera' | 'switch' | 'rack' | 'nvr' | 'point' | 'electrical';
+export type FloorMarkerStyle = 'icon' | 'photo';
+export type FloorPhotoShape = 'circle' | 'square';
+export type FloorFovMode = 'hidden' | 'selected' | 'all';
+export type FloorLegendPosition = 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
+
 export interface FloorNode {
   id: string;
-  code: string; // CAM-01, SW-01, RACK-01, NVR-01, PT-01
-  type: 'camera' | 'switch' | 'rack' | 'nvr' | 'point';
+  code: string; // CAM-01, SW-01, RACK-01, NVR-01, PT-01, EL-01
+  type: FloorNodeType;
   x: number;
   y: number;
   rotationDeg: number;
@@ -148,6 +154,10 @@ export interface FloorNode {
   powerWatts?: number;
   bitrateMbps?: number;
   notes?: string;
+  markerStyle?: FloorMarkerStyle;
+  photoUrl?: string;
+  photoShape?: FloorPhotoShape;
+  iconColor?: string;
 }
 
 export interface FloorCable {
@@ -190,6 +200,10 @@ export interface FloorPlanState {
   gridSizePx: number;
   snapToGrid: boolean;
   orthoLock?: boolean;
+  iconScale?: number; // 0.5 to 1.5, default 0.6 (~40% smaller for clean plans)
+  fovMode?: FloorFovMode; // 'hidden' | 'selected' | 'all', default 'selected'
+  legendVisible?: boolean; // default true
+  legendPosition?: FloorLegendPosition; // default 'bottom-left'
   backgroundFileName?: string;
   walls: FloorWall[];
   nodes: FloorNode[];

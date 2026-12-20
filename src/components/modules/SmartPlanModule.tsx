@@ -26,6 +26,7 @@ import {
   Undo2,
   Upload,
   X,
+  Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -40,11 +41,17 @@ import {
   saveFloorPlanBackground,
 } from '../../lib/floorPlanBgStore';
 import { formatIntBR, formatNumberBR } from '../../lib/formatters';
+import { compressImageFileToDataUrl } from '../../lib/imageUtils';
 import { exportFloorPlanPdf } from '../../lib/pdfExport';
 import type {
   CableCategory,
+  CameraType,
   FloorCable,
+  FloorFovMode,
+  FloorLegendPosition,
+  FloorMarkerStyle,
   FloorNode,
+  FloorPhotoShape,
   FloorPlanLayers,
   FloorPlanState,
   FloorRoomType,
@@ -52,6 +59,12 @@ import type {
   FloorWall,
   ProjectRecord,
 } from '../../types/project';
+import {
+  DEFAULT_ICON_SCALE,
+  FloorPlanMarkerSvg,
+  LegendMiniIcon,
+  MARKER_COLOR_SWATCHES,
+} from '../shared/FloorPlanMarkerSvg';
 import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../shared/UiPrimitives';
 
 type ToolId =
@@ -65,6 +78,7 @@ type ToolId =
   | 'rack'
   | 'nvr'
   | 'point'
+  | 'electrical'
   | 'cable'
   | 'measure'
   | 'text';
@@ -142,7 +156,7 @@ function buildFovPath(
   wallSegs: { x1: number; y1: number; x2: number; y2: number }[]
 ): { path: string; handleX: number; handleY: number; radiusPx: number } {
   const pxPerM = scaleMetersPerPx && scaleMetersPerPx > 0 ? 1 / scaleMetersPerPx : 25;
-  const radiusPx = Math.max(30, Math.min(640, (node.fovRangeM || 14) * pxPerM));
+  const radiusPx = Math.max(18, Math.min(640, (node.fovRangeM || 5) * pxPerM));
   const halfAngle = Math.min(180, Math.max(8, (node.fovAngleDeg || 85) / 2));
   const startRad = ((node.rotationDeg - halfAngle) * Math.PI) / 180;
   const endRad = ((node.rotationDeg + halfAngle) * Math.PI) / 180;
@@ -445,6 +459,8 @@ export function SmartPlanModule({
           ? 'RACK'
           : orig.type === 'nvr'
           ? 'NVR'
+          : orig.type === 'electrical'
+          ? 'EL'
           : 'PT';
       const copy: FloorNode = {
         ...orig,
@@ -798,6 +814,10 @@ export function SmartPlanModule({
       gridSizePx,
       snapToGrid: true,
       orthoLock: true,
+      iconScale: DEFAULT_ICON_SCALE,
+      fovMode: 'selected',
+      legendVisible: true,
+      legendPosition: 'bottom-left',
       backgroundFileName: undefined,
       walls: [],
       nodes: [],
@@ -885,7 +905,17 @@ export function SmartPlanModule({
       ? project.cameraGroups[0]
       : undefined;
     const prefix =
-      type === 'camera' ? 'CAM' : type === 'switch' ? 'SW' : type === 'rack' ? 'RACK' : type === 'nvr' ? 'NVR' : 'PT';
+      type === 'camera'
+        ? 'CAM'
+        : type === 'switch'
+        ? 'SW'
+        : type === 'rack'
+        ? 'RACK'
+        : type === 'nvr'
+        ? 'NVR'
+        : type === 'electrical'
+        ? 'EL'
+        : 'PT';
     const code = nextCode(fp.nodes, prefix);
     const defaultSw = project.switches[0];
     const node: FloorNode = {
@@ -896,12 +926,13 @@ export function SmartPlanModule({
       y: pt.y,
       rotationDeg: type === 'camera' ? 45 : 0,
       fovAngleDeg: grp?.fovAngleDeg || 85,
-      fovRangeM: grp?.fovRangeM || 14,
+      fovRangeM: type === 'camera' ? (grp?.fovRangeM && grp.fovRangeM <= 12 ? grp.fovRangeM : 5) : 0,
       cameraGroupId: grp?.id,
       cameraType: grp?.cameraType || 'Bullet',
       switchId: type === 'camera' ? defaultSw?.id : undefined,
       powerWatts: type === 'camera' ? grp?.powerWatts || 12 : undefined,
       bitrateMbps: type === 'camera' ? grp?.bitrateMbps || 4 : undefined,
+      markerStyle: 'icon',
       label:
         type === 'camera'
           ? grp?.name || code
@@ -911,7 +942,9 @@ export function SmartPlanModule({
           ? `Rack ${code}`
           : type === 'nvr'
           ? `NVR ${code}`
-          : `Ponto ${code}`,
+          : type === 'electrical'
+          ? `Tomada ${code}`
+          : `Ponto Rede ${code}`,
     };
     commitFloorPlan({ ...fp, nodes: [...fp.nodes, node] });
     setSelectedNodeId(node.id);
@@ -1030,7 +1063,7 @@ export function SmartPlanModule({
       }
       return;
     }
-    if (tool === 'camera' || tool === 'switch' || tool === 'rack' || tool === 'nvr' || tool === 'point') {
+    if (tool === 'camera' || tool === 'switch' || tool === 'rack' || tool === 'nvr' || tool === 'point' || tool === 'electrical') {
       placeNodeAt(tool, raw, pendingTrayGroupId || undefined);
       return;
     }
@@ -1294,6 +1327,7 @@ export function SmartPlanModule({
     { id: 'rack', label: 'Rack', icon: Server },
     { id: 'nvr', label: 'NVR', icon: Server },
     { id: 'point', label: 'Ponto Rede', icon: Plus },
+    { id: 'electrical', label: 'Ponto Elétrico', icon: Zap },
     { id: 'cable', label: 'Traçar Cabo', icon: Cable },
     { id: 'measure', label: 'Medir Dist.', icon: Ruler },
     { id: 'text', label: 'Texto', icon: Type },
@@ -1526,9 +1560,16 @@ export function SmartPlanModule({
                   Arraste para mover · Use alças para redimensionar/girar · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Ctrl+Z/Y</kbd> · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Ctrl+D</kbd> · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Del</kbd>
                 </span>
               )}
-              {(tool === 'camera' || tool === 'switch' || tool === 'rack' || tool === 'nvr' || tool === 'point') && (
+              {(tool === 'camera' || tool === 'switch' || tool === 'rack' || tool === 'nvr' || tool === 'point' || tool === 'electrical') && (
                 <span>
-                  Clique na planta para inserir <strong>{tool.toUpperCase()}</strong>
+                  Clique na planta para inserir{' '}
+                  <strong>
+                    {tool === 'electrical'
+                      ? 'PONTO ELÉTRICO'
+                      : tool === 'point'
+                      ? 'PONTO DE REDE (RJ45)'
+                      : tool.toUpperCase()}
+                  </strong>
                   {pendingTrayGroupId ? ' (vinculado ao grupo pendente).' : '.'}
                 </span>
               )}
@@ -1665,10 +1706,14 @@ export function SmartPlanModule({
                     <path
                       d={`M ${fp.gridSizePx} 0 L 0 0 0 ${fp.gridSizePx}`}
                       fill="none"
-                      stroke="#E2E8F0"
-                      strokeWidth="0.9"
+                      stroke="#CBD5E1"
+                      strokeOpacity={bgDataUrl ? 0.32 : 0.72}
+                      strokeWidth={bgDataUrl ? 0.65 : 0.85}
                     />
                   </pattern>
+                  <clipPath id="sp-plan-clip">
+                    <rect x="0" y="0" width={fp.width} height={fp.height} />
+                  </clipPath>
                 </defs>
 
                 {/* Background Layer */}
@@ -1869,28 +1914,31 @@ export function SmartPlanModule({
                   )
                 ) : null}
 
-                {/* FOV Cones Layer (raycast against drawn vector walls!) */}
-                {fp.layers.fov && fp.layers.cameras
-                  ? camNodes.map((n) => {
-                      const { path, handleX, handleY } = buildFovPath(n, fp.scaleMetersPerPx, wallSegs);
+                {/* FOV Cones Layer (soft opacity, thin 1px border, clipped strictly inside floor plan) */}
+                {fp.layers.fov && fp.layers.cameras && (fp.fovMode ?? 'selected') !== 'hidden' ? (
+                  <g clipPath="url(#sp-plan-clip)">
+                    {camNodes.map((n) => {
                       const isSel = selectedNodeId === n.id;
+                      const fovMode: FloorFovMode = fp.fovMode ?? 'selected';
+                      if (fovMode === 'selected' && !isSel) return null;
+                      const { path, handleX, handleY } = buildFovPath(n, fp.scaleMetersPerPx, wallSegs);
                       return (
                         <g key={`fov-${n.id}`}>
                           <path
                             d={path}
-                            fill={isSel ? 'rgba(2,132,199,0.28)' : 'rgba(14,165,233,0.16)'}
-                            stroke={isSel ? '#0284C7' : 'rgba(2,132,199,0.45)'}
-                            strokeWidth={isSel ? 1.6 : 1}
+                            fill={isSel ? 'rgba(2,132,199,0.14)' : 'rgba(14,165,233,0.10)'}
+                            stroke={isSel ? 'rgba(2,132,199,0.65)' : 'rgba(2,132,199,0.38)'}
+                            strokeWidth={1}
                             pointerEvents="none"
                           />
                           {isSel ? (
                             <circle
-                              cx={handleX}
-                              cy={handleY}
-                              r="7"
+                              cx={Math.max(8, Math.min(fp.width - 8, handleX))}
+                              cy={Math.max(8, Math.min(fp.height - 8, handleY))}
+                              r="6"
                               fill="#0284C7"
                               stroke="#FFFFFF"
-                              strokeWidth="2"
+                              strokeWidth="1.8"
                               className="cursor-grab"
                               onPointerDown={(e) => {
                                 e.stopPropagation();
@@ -1901,8 +1949,9 @@ export function SmartPlanModule({
                           ) : null}
                         </g>
                       );
-                    })
-                  : null}
+                    })}
+                  </g>
+                ) : null}
 
                 {/* Auto-estimated orthogonal route preview when a camera is selected without a drawn cable */}
                 {fp.layers.cables && selectedCameraSummary && selectedCameraSummary.source === 'estimated' ? (
@@ -2020,7 +2069,7 @@ export function SmartPlanModule({
                   />
                 ) : null}
 
-                {/* Nodes Layer: Infrastructure & Cameras */}
+                {/* Nodes Layer: Differentiated crisp vector icons & custom photo markers */}
                 {fp.nodes.map((n) => {
                   const isCam = n.type === 'camera';
                   if (isCam && !fp.layers.cameras) return null;
@@ -2034,53 +2083,14 @@ export function SmartPlanModule({
                       onPointerDown={(e) => handleNodePointerDown(e, n)}
                       className="cursor-pointer"
                     >
-                      <g transform={isCam ? undefined : `rotate(${n.rotationDeg || 0})`}>
-                        {isCam ? (
-                          <g>
-                            <circle
-                              r="12"
-                              fill={isSel ? '#0284C7' : '#0B1B34'}
-                              stroke="#FFFFFF"
-                              strokeWidth="2"
-                            />
-                            <g transform={`rotate(${n.rotationDeg})`}>
-                              <polygon points="10,-5 19,0 10,5" fill={isSel ? '#0284C7' : '#0B1B34'} />
-                            </g>
-                            <circle r="3.2" fill="#38BDF8" />
-                          </g>
-                        ) : n.type === 'switch' ? (
-                          <g>
-                            <rect x="-15" y="-11" width="30" height="22" rx="4" fill={isSel ? '#0284C7' : '#13294B'} stroke="#FFFFFF" strokeWidth="2" />
-                            <text y="3.5" textAnchor="middle" fontSize="8" fontWeight="700" fill="#FFFFFF" fontFamily="IBM Plex Mono, monospace">SW</text>
-                          </g>
-                        ) : n.type === 'rack' ? (
-                          <g>
-                            <rect x="-13" y="-16" width="26" height="32" rx="3" fill={isSel ? '#0284C7' : '#0B1B34'} stroke="#FFFFFF" strokeWidth="2" />
-                            <line x1="-8" y1="-8" x2="8" y2="-8" stroke="#38BDF8" strokeWidth="1.5" />
-                            <line x1="-8" y1="0" x2="8" y2="0" stroke="#38BDF8" strokeWidth="1.5" />
-                            <line x1="-8" y1="8" x2="8" y2="8" stroke="#38BDF8" strokeWidth="1.5" />
-                          </g>
-                        ) : n.type === 'nvr' ? (
-                          <g>
-                            <rect x="-17" y="-10" width="34" height="20" rx="3" fill={isSel ? '#0284C7' : '#059669'} stroke="#FFFFFF" strokeWidth="2" />
-                            <text y="3" textAnchor="middle" fontSize="7.5" fontWeight="700" fill="#FFFFFF" fontFamily="IBM Plex Mono, monospace">NVR</text>
-                          </g>
-                        ) : (
-                          <g>
-                            <circle r="8" fill={isSel ? '#0284C7' : '#64748B'} stroke="#FFFFFF" strokeWidth="2" />
-                            <text y="3" textAnchor="middle" fontSize="7" fontWeight="700" fill="#FFFFFF">P</text>
-                          </g>
-                        )}
-                      </g>
-
-                      {fp.layers.labels ? (
-                        <g transform="translate(0, 22)">
-                          <rect x="-26" y="-8" width="52" height="13" rx="2" fill="rgba(255,255,255,0.92)" stroke="#CBD5E1" strokeWidth="0.6" />
-                          <text y="1" textAnchor="middle" fontSize="8" fontWeight="700" fill="#0B1B34" fontFamily="IBM Plex Mono, monospace">
-                            {n.code}
-                          </text>
-                        </g>
-                      ) : null}
+                      <FloorPlanMarkerSvg
+                        node={n}
+                        scale={fp.iconScale ?? DEFAULT_ICON_SCALE}
+                        selected={isSel}
+                        showLabel={fp.layers.labels}
+                        labelText={n.code}
+                        clipPrefix="sp-m"
+                      />
                     </g>
                   );
                 })}
@@ -2220,24 +2230,69 @@ export function SmartPlanModule({
                   </g>
                 ) : null}
 
-                {/* Automatic Technical Legend inside the drawing (also appears in PDF A4/A3) */}
-                <g transform={`translate(16, ${Math.max(16, fp.height - 86)})`} pointerEvents="none">
-                  <rect width="286" height="72" rx="4" fill="rgba(255,255,255,0.95)" stroke="#CBD5E1" strokeWidth="1" />
-                  <text x="10" y="16" fontSize="9.5" fontWeight="700" fill="#0B1B34" fontFamily="Manrope, sans-serif">
-                    LEGENDA TÉCNICA AUTOMÁTICA
-                  </text>
-                  <circle cx="16" cy="30" r="5" fill="#0B1B34" />
-                  <text x="26" y="33" fontSize="8.5" fill="#334155">Câmera IP ({formatIntBR(camNodes.length)})</text>
-                  <rect x="115" y="25" width="12" height="9" rx="2" fill="#13294B" />
-                  <text x="132" y="33" fontSize="8.5" fill="#334155">Switch PoE ({formatIntBR(swNodes.length)})</text>
-                  <rect x="11" y="43" width="10" height="10" rx="1" fill="#059669" />
-                  <text x="26" y="51" fontSize="8.5" fill="#334155">NVR / Rack</text>
-                  <line x1="115" y1="48" x2="132" y2="48" stroke="#0284C7" strokeWidth="2.2" />
-                  <text x="137" y="51" fontSize="8.5" fill="#334155">Cabos ({formatIntBR(fp.cables.length)} · {formatNumberBR(totalPlanCablesM, 1)} m)</text>
-                  <text x="10" y="65" fontSize="7.5" fill="#64748B" fontFamily="IBM Plex Mono, monospace">
-                    Escala: {fp.scaleMetersPerPx ? `${formatNumberBR(1 / fp.scaleMetersPerPx, 1)} px = 1 m` : 'Não calibrada'} · {formatNumberBR(planWidthM, 1)} × {formatNumberBR(planHeightM, 1)} m
-                  </text>
-                </g>
+                {/* Automatic Technical Legend (exact matching icons, hideable & repositionable) */}
+                {(fp.legendVisible ?? true) ? (() => {
+                  const legW = 342;
+                  const legH = 82;
+                  const pos: FloorLegendPosition = fp.legendPosition ?? 'bottom-left';
+                  const lx = pos === 'bottom-right' || pos === 'top-right' ? Math.max(12, fp.width - legW - 14) : 14;
+                  const ly = pos === 'bottom-left' || pos === 'bottom-right' ? Math.max(12, fp.height - legH - 14) : 14;
+                  const bulletC = camNodes.filter((n) => !n.cameraType || n.cameraType === 'Bullet' || n.cameraType === 'LPR' || n.cameraType === 'Turret' || n.cameraType === 'Panorâmica').length;
+                  const domeC = camNodes.filter((n) => n.cameraType === 'Dome').length;
+                  const ptzC = camNodes.filter((n) => n.cameraType === 'PTZ').length;
+                  const netC = fp.nodes.filter((n) => n.type === 'point').length;
+                  const elecC = fp.nodes.filter((n) => n.type === 'electrical').length;
+                  const rackC = fp.nodes.filter((n) => n.type === 'rack').length;
+                  const nvrC = fp.nodes.filter((n) => n.type === 'nvr').length;
+                  return (
+                    <g transform={`translate(${lx}, ${ly})`} pointerEvents="none">
+                      <rect width={legW} height={legH} rx="5" fill="rgba(255,255,255,0.94)" stroke="#CBD5E1" strokeWidth="1" />
+                      <text x="10" y="14" fontSize="8.5" fontWeight="700" fill="#0B1B34" fontFamily="Manrope, sans-serif">
+                        LEGENDA TÉCNICA AUTOMÁTICA
+                      </text>
+
+                      {/* Row 1: Cameras */}
+                      <g transform="translate(18, 29)">
+                        <LegendMiniIcon kind="bullet" sizeScale={0.5} />
+                        <text x="11" y="3" fontSize="7.8" fill="#334155">Bullet ({formatIntBR(bulletC)})</text>
+                      </g>
+                      <g transform="translate(94, 29)">
+                        <LegendMiniIcon kind="dome" sizeScale={0.5} />
+                        <text x="11" y="3" fontSize="7.8" fill="#334155">Dome ({formatIntBR(domeC)})</text>
+                      </g>
+                      <g transform="translate(172, 29)">
+                        <LegendMiniIcon kind="ptz" sizeScale={0.5} />
+                        <text x="12" y="3" fontSize="7.8" fill="#334155">PTZ ({formatIntBR(ptzC)})</text>
+                      </g>
+                      <g transform="translate(244, 29)">
+                        <LegendMiniIcon kind="switch" sizeScale={0.48} />
+                        <text x="12" y="3" fontSize="7.8" fill="#334155">Switch ({formatIntBR(swNodes.length)})</text>
+                      </g>
+
+                      {/* Row 2: Points & Infra */}
+                      <g transform="translate(18, 49)">
+                        <LegendMiniIcon kind="point" sizeScale={0.5} />
+                        <text x="11" y="3" fontSize="7.8" fill="#334155">Rede ({formatIntBR(netC)})</text>
+                      </g>
+                      <g transform="translate(94, 49)">
+                        <LegendMiniIcon kind="electrical" sizeScale={0.5} />
+                        <text x="11" y="3" fontSize="7.8" fill="#334155">Elétrico ({formatIntBR(elecC)})</text>
+                      </g>
+                      <g transform="translate(172, 49)">
+                        <LegendMiniIcon kind="rack" sizeScale={0.48} />
+                        <text x="12" y="3" fontSize="7.8" fill="#334155">Rack ({formatIntBR(rackC)})</text>
+                      </g>
+                      <g transform="translate(244, 49)">
+                        <LegendMiniIcon kind="nvr" sizeScale={0.48} />
+                        <text x="12" y="3" fontSize="7.8" fill="#334155">NVR ({formatIntBR(nvrC)})</text>
+                      </g>
+
+                      <text x="10" y="71" fontSize="7.2" fill="#64748B" fontFamily="IBM Plex Mono, monospace">
+                        Escala: {fp.scaleMetersPerPx ? `${formatNumberBR(1 / fp.scaleMetersPerPx, 1)} px = 1 m` : 'Padrão'} · {formatNumberBR(planWidthM, 1)} × {formatNumberBR(planHeightM, 1)} m · Cabos: {formatNumberBR(totalPlanCablesM, 1)} m
+                      </text>
+                    </g>
+                  );
+                })() : null}
               </svg>
             </div>
           </div>
@@ -2302,6 +2357,25 @@ export function SmartPlanModule({
               {selectedNode.type === 'camera' ? (
                 <>
                   <label className="block text-xs">
+                    <span className="text-slate-600 font-medium">Tipo de Câmera (Ícone)</span>
+                    <div className="grid grid-cols-4 gap-1 mt-1">
+                      {(['Bullet', 'Dome', 'PTZ', 'LPR'] as CameraType[]).map((ct) => (
+                        <button
+                          key={ct}
+                          type="button"
+                          onClick={() => updateSelectedNode({ cameraType: ct })}
+                          className={`py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                            (selectedNode.cameraType || 'Bullet') === ct
+                              ? 'bg-[#0B1B34] text-white border-[#0B1B34]'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {ct}
+                        </button>
+                      ))}
+                    </div>
+                  </label>
+                  <label className="block text-xs">
                     <span className="text-slate-600 font-medium">Grupo do Projeto</span>
                     <select
                       className={`${inputCls} mt-1`}
@@ -2355,39 +2429,206 @@ export function SmartPlanModule({
                     </span>
                     <input
                       type="range"
-                      min={3}
-                      max={50}
+                      min={2}
+                      max={40}
                       value={selectedNode.fovRangeM}
                       onChange={(e) => updateSelectedNode({ fovRangeM: Number(e.target.value) })}
                       className="w-full mt-1"
                     />
                   </label>
-                  {selectedCameraSummary && selectedCameraSummary.source !== 'none' ? (
-                    <div
-                      className={`rounded-md border p-2.5 text-xs space-y-1 ${
-                        selectedCameraSummary.crit100
-                          ? 'bg-red-50 border-red-300 text-red-900'
-                          : selectedCameraSummary.warn90
-                          ? 'bg-amber-50 border-amber-300 text-amber-900'
-                          : 'bg-sky-50 border-sky-200 text-[#0B1B34]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between font-semibold">
-                        <span>{selectedCameraSummary.source === 'drawn' ? 'Cabo Traçado' : 'Distância Estimada'}</span>
-                        <span className="font-mono">{formatNumberBR(selectedCameraSummary.withSlackM, 1)} m</span>
-                      </div>
-                      <div className="text-[11px] opacity-85">
-                        Destino: <strong>{selectedCameraSummary.targetNode?.code || 'Switch'}</strong> · Base {formatNumberBR(selectedCameraSummary.baseM, 1)} m + folga {formatNumberBR(slackPercent, 0)}%
-                      </div>
-                      {selectedCameraSummary.crit100 ? (
-                        <div className="text-[11px] font-semibold">ALERTA: excede limite de canal de 100 m!</div>
-                      ) : selectedCameraSummary.warn90 ? (
-                        <div className="text-[11px] font-semibold">Atenção: excede enlace permanente de 90 m.</div>
-                      ) : null}
-                    </div>
-                  ) : null}
                 </>
               ) : null}
+
+              {/* Estilo do Marcador: Desenho Técnico ou Foto Real */}
+              <div className="border-t border-slate-100 pt-3 space-y-2.5">
+                <span className="block text-xs font-semibold text-[#0B1B34]">Estilo do Marcador</span>
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  {(
+                    [
+                      ['icon', 'Desenho técnico'],
+                      ['photo', 'Foto personalizada'],
+                    ] as [FloorMarkerStyle, string][]
+                  ).map(([val, lbl]) => {
+                    const active = (selectedNode.markerStyle || 'icon') === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => updateSelectedNode({ markerStyle: val })}
+                        className={`px-2 py-1.5 rounded border font-semibold cursor-pointer ${
+                          active
+                            ? 'bg-[#0284C7] text-white border-[#0284C7]'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedNode.markerStyle === 'photo' ? (
+                  <div className="space-y-2 rounded-md bg-slate-50 border border-slate-200 p-2.5">
+                    <div className="flex items-center gap-2">
+                      {selectedNode.photoUrl ? (
+                        <img
+                          src={selectedNode.photoUrl}
+                          alt={selectedNode.label}
+                          className={`w-10 h-10 object-cover border border-slate-300 bg-white shrink-0 ${
+                            (selectedNode.photoShape || 'circle') === 'circle' ? 'rounded-full' : 'rounded-md'
+                          }`}
+                        />
+                      ) : null}
+                      <label className="flex-1 inline-flex items-center justify-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 text-[#0284C7]" />
+                        Carregar Foto
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            try {
+                              const url = await compressImageFileToDataUrl(file, { maxDim: 180, quality: 0.82 });
+                              updateSelectedNode({ markerStyle: 'photo', photoUrl: url });
+                              showToast('Foto aplicada ao marcador.');
+                            } catch {
+                              showToast('Não foi possível carregar a foto.');
+                            }
+                          }}
+                        />
+                      </label>
+                      {selectedNode.photoUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => updateSelectedNode({ photoUrl: undefined })}
+                          className="p-1.5 rounded border border-slate-200 bg-white text-slate-500 hover:text-red-600 cursor-pointer"
+                          title="Remover foto"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      ) : null}
+                    </div>
+                    <input
+                      type="url"
+                      placeholder="Ou cole a URL da imagem..."
+                      className={`${inputCls} text-[11px] bg-white`}
+                      value={selectedNode.photoUrl && !selectedNode.photoUrl.startsWith('data:') ? selectedNode.photoUrl : ''}
+                      onChange={(e) => updateSelectedNode({ photoUrl: e.target.value.trim() || undefined, markerStyle: 'photo' })}
+                    />
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-600 font-medium">Formato da foto</span>
+                      <div className="inline-flex rounded border border-slate-200 bg-white overflow-hidden">
+                        {(
+                          [
+                            ['circle', 'Círculo'],
+                            ['square', 'Quadrado'],
+                          ] as [FloorPhotoShape, string][]
+                        ).map(([sh, lbl]) => (
+                          <button
+                            key={sh}
+                            type="button"
+                            onClick={() => updateSelectedNode({ photoShape: sh })}
+                            className={`px-2 py-0.5 font-medium cursor-pointer ${
+                              (selectedNode.photoShape || 'circle') === sh
+                                ? 'bg-[#0B1B34] text-white'
+                                : 'text-slate-600 hover:bg-slate-50'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Color swatches */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-600">
+                    <span className="font-medium">Cor do ícone / borda</span>
+                    {selectedNode.iconColor ? (
+                      <button
+                        type="button"
+                        onClick={() => updateSelectedNode({ iconColor: undefined })}
+                        className="text-[#0284C7] hover:underline cursor-pointer"
+                      >
+                        Padrão
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {MARKER_COLOR_SWATCHES.map((sw) => (
+                      <button
+                        key={sw.value}
+                        type="button"
+                        title={sw.label}
+                        onClick={() => updateSelectedNode({ iconColor: sw.value })}
+                        className={`w-5 h-5 rounded-full border-2 cursor-pointer ${
+                          selectedNode.iconColor === sw.value ? 'border-[#0B1B34] scale-110' : 'border-white shadow-xs'
+                        }`}
+                        style={{ backgroundColor: sw.value }}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {selectedNode.type === 'camera' && selectedNode.cameraGroupId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const gid = selectedNode.cameraGroupId;
+                      commitFloorPlan({
+                        ...fp,
+                        nodes: fp.nodes.map((n) =>
+                          n.type === 'camera' && n.cameraGroupId === gid
+                            ? {
+                                ...n,
+                                cameraType: selectedNode.cameraType,
+                                markerStyle: selectedNode.markerStyle,
+                                photoUrl: selectedNode.photoUrl,
+                                photoShape: selectedNode.photoShape,
+                                iconColor: selectedNode.iconColor,
+                              }
+                            : n
+                        ),
+                      });
+                      showToast('Estilo aplicado a todas as câmeras deste grupo.');
+                    }}
+                    className={`${btnSecondaryCls} w-full justify-center text-[11px] py-1.5`}
+                  >
+                    Aplicar estilo ao grupo de câmeras
+                  </button>
+                ) : null}
+              </div>
+
+              {selectedCameraSummary && selectedCameraSummary.source !== 'none' ? (
+                <div
+                  className={`rounded-md border p-2.5 text-xs space-y-1 ${
+                    selectedCameraSummary.crit100
+                      ? 'bg-red-50 border-red-300 text-red-900'
+                      : selectedCameraSummary.warn90
+                      ? 'bg-amber-50 border-amber-300 text-amber-900'
+                      : 'bg-sky-50 border-sky-200 text-[#0B1B34]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between font-semibold">
+                    <span>{selectedCameraSummary.source === 'drawn' ? 'Cabo Traçado' : 'Distância Estimada'}</span>
+                    <span className="font-mono">{formatNumberBR(selectedCameraSummary.withSlackM, 1)} m</span>
+                  </div>
+                  <div className="text-[11px] opacity-85">
+                    Destino: <strong>{selectedCameraSummary.targetNode?.code || 'Switch'}</strong> · Base {formatNumberBR(selectedCameraSummary.baseM, 1)} m + folga {formatNumberBR(slackPercent, 0)}%
+                  </div>
+                  {selectedCameraSummary.crit100 ? (
+                    <div className="text-[11px] font-semibold">ALERTA: excede limite de canal de 100 m!</div>
+                  ) : selectedCameraSummary.warn90 ? (
+                    <div className="text-[11px] font-semibold">Atenção: excede enlace permanente de 90 m.</div>
+                  ) : null}
+                </div>
+              ) : null}
+
               <button className={`${btnSecondaryCls} w-full`} onClick={() => setSelectedNodeId(null)}>
                 Voltar às Camadas e Planta
               </button>
@@ -2840,6 +3081,132 @@ export function SmartPlanModule({
                 </div>
               </div>
 
+              {/* Appearance: Icon size, FOV mode, Legend controls */}
+              <div className="border-t border-slate-100 pt-4 space-y-3">
+                <h3 className="font-display text-sm font-bold text-[#0B1B34]">Aparência dos Marcadores</h3>
+
+                {/* Icon Scale */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-600 font-medium">Tamanho dos ícones</span>
+                    <span className="font-mono font-semibold text-[#0B1B34]">
+                      {Math.round((fp.iconScale ?? DEFAULT_ICON_SCALE) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={50}
+                    max={150}
+                    step={5}
+                    value={Math.round((fp.iconScale ?? DEFAULT_ICON_SCALE) * 100)}
+                    onChange={(e) => onChangeFloorPlan({ ...fp, iconScale: Number(e.target.value) / 100 })}
+                    className="w-full"
+                  />
+                  <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                    {(
+                      [
+                        ['P (60%)', 0.6],
+                        ['M (100%)', 1.0],
+                        ['G (135%)', 1.35],
+                      ] as [string, number][]
+                    ).map(([lbl, val]) => {
+                      const active = Math.abs((fp.iconScale ?? DEFAULT_ICON_SCALE) - val) < 0.06;
+                      return (
+                        <button
+                          key={lbl}
+                          type="button"
+                          onClick={() => onChangeFloorPlan({ ...fp, iconScale: val })}
+                          className={`py-1 rounded border font-semibold cursor-pointer ${
+                            active
+                              ? 'bg-[#0B1B34] text-white border-[#0B1B34]'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* FOV Mode 3-way */}
+                <div className="space-y-1.5">
+                  <span className="block text-xs text-slate-600 font-medium">Cones de Visão</span>
+                  <div className="grid grid-cols-3 gap-1 text-[10px]">
+                    {(
+                      [
+                        ['hidden', 'Oculto'],
+                        ['selected', 'Só selecionada'],
+                        ['all', 'Todas'],
+                      ] as [FloorFovMode, string][]
+                    ).map(([mode, lbl]) => {
+                      const active = (fp.fovMode ?? 'selected') === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() =>
+                            onChangeFloorPlan({
+                              ...fp,
+                              fovMode: mode,
+                              layers: { ...fp.layers, fov: mode !== 'hidden' },
+                            })
+                          }
+                          className={`py-1.5 px-1 rounded border font-semibold cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'bg-[#0284C7] text-white border-[#0284C7]'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Legend Visibility & Corner */}
+                <div className="space-y-1.5">
+                  <label className="flex items-center justify-between text-xs text-slate-600 cursor-pointer">
+                    <span className="font-medium">Legenda na planta</span>
+                    <input
+                      type="checkbox"
+                      checked={fp.legendVisible ?? true}
+                      onChange={(e) => onChangeFloorPlan({ ...fp, legendVisible: e.target.checked })}
+                      className="rounded border-slate-300 text-[#0284C7]"
+                    />
+                  </label>
+                  {(fp.legendVisible ?? true) ? (
+                    <div className="grid grid-cols-2 gap-1 text-[10px]">
+                      {(
+                        [
+                          ['bottom-left', 'Inf. Esquerda'],
+                          ['bottom-right', 'Inf. Direita'],
+                          ['top-left', 'Sup. Esquerda'],
+                          ['top-right', 'Sup. Direita'],
+                        ] as [FloorLegendPosition, string][]
+                      ).map(([pos, lbl]) => {
+                        const active = (fp.legendPosition ?? 'bottom-left') === pos;
+                        return (
+                          <button
+                            key={pos}
+                            type="button"
+                            onClick={() => onChangeFloorPlan({ ...fp, legendPosition: pos })}
+                            className={`py-1 rounded border font-medium cursor-pointer ${
+                              active
+                                ? 'bg-slate-800 text-white border-slate-800'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+
               {/* Layers */}
               <div className="border-t border-slate-100 pt-4">
                 <h3 className="font-display text-sm font-bold text-[#0B1B34] mb-2 flex items-center gap-1.5">
@@ -2852,10 +3219,9 @@ export function SmartPlanModule({
                       ['background', 'Planta Fundo'],
                       ['walls', 'Paredes'],
                       ['cameras', 'Câmeras'],
-                      ['fov', 'Cones FOV'],
                       ['cables', 'Cabeamento'],
-                      ['infra', 'Infraestrutura'],
-                      ['grid', 'Grade'],
+                      ['infra', 'Infra / Pontos'],
+                      ['grid', bgDataUrl ? 'Grade (suave)' : 'Grade'],
                       ['labels', 'Rótulos'],
                     ] as [keyof FloorPlanLayers, string][]
                   ).map(([k, label]) => (

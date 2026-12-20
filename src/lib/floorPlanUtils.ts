@@ -78,7 +78,7 @@ export function buildFovPath(
   wallSegs: { x1: number; y1: number; x2: number; y2: number }[]
 ): { path: string; handleX: number; handleY: number; radiusPx: number } {
   const pxPerM = scaleMetersPerPx && scaleMetersPerPx > 0 ? 1 / scaleMetersPerPx : 25;
-  const radiusPx = Math.max(30, Math.min(640, (node.fovRangeM || 14) * pxPerM));
+  const radiusPx = Math.max(18, Math.min(640, (node.fovRangeM || 5) * pxPerM));
   const halfAngle = Math.min(180, Math.max(8, (node.fovAngleDeg || 85) / 2));
   const startRad = ((node.rotationDeg - halfAngle) * Math.PI) / 180;
   const endRad = ((node.rotationDeg + halfAngle) * Math.PI) / 180;

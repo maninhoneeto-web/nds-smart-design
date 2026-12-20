@@ -59,7 +59,7 @@ export function CamerasModule({
       cameraType: (specs.cameraType as CameraType) || 'Bullet',
       powerMethod: (specs.powerMethod as PowerMethod) || 'PoE',
       fovAngleDeg: specs.cameraType === 'Dome' ? 95 : specs.cameraType === 'PTZ' ? 65 : 85,
-      fovRangeM: specs.cameraType === 'Dome' ? 12 : specs.cameraType === 'PTZ' ? 25 : 18,
+      fovRangeM: 5,
     };
     onChange([...groups, newGroup]);
   };
