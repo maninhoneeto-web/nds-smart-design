@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { computeSaleUnitPrice, type ProjectCalculations } from '../engine/calculations';
+import { computeSaleUnitPrice, sanitizeBitrateMbps, type ProjectCalculations } from '../engine/calculations';
 import type { CompanyProfile, PlanTier, ProjectRecord } from '../types/project';
 import { DEFAULT_COMPANY_PROFILE } from './companyStore';
 import {
@@ -9,13 +9,14 @@ import {
   formatIntBR,
   formatNumberBR,
 } from './formatters';
-import { resolveImageForPdf } from './imageUtils';
+import { resolveImageForPdf, type ResolvedPdfImage } from './imageUtils';
 
 export { formatBRL };
 
 const NAVY: [number, number, number] = [11, 27, 52];
 const NAVY_MID: [number, number, number] = [19, 41, 75];
 const TECH: [number, number, number] = [2, 132, 199];
+const ORANGE: [number, number, number] = [234, 88, 12];
 const SLATE_TEXT: [number, number, number] = [30, 41, 59];
 const MUTED: [number, number, number] = [100, 116, 139];
 const BORDER: [number, number, number] = [226, 232, 240];
@@ -23,9 +24,33 @@ const GREEN: [number, number, number] = [22, 163, 74];
 const AMBER: [number, number, number] = [217, 119, 6];
 const RED: [number, number, number] = [220, 38, 38];
 
+const PLAN_LABELS: Record<PlanTier, { name: string; desc: string }> = {
+  diagnostico: {
+    name: 'Plano 1 — Diagnóstico Técnico',
+    desc: 'Levantamento em campo, avaliação da infraestrutura existente e parecer técnico.',
+  },
+  executivo: {
+    name: 'Plano 2 — Projeto Executivo',
+    desc: 'Dimensionamento completo, planta baixa, lista de materiais e memorial técnico.',
+  },
+  implantacao: {
+    name: 'Plano 3 — Projeto e Implantação',
+    desc: 'Fornecimento de equipamentos, instalação, configuração e testes finais.',
+  },
+};
+
+function safeFileSlug(title: string): string {
+  return (title || 'projeto-nds')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'projeto-nds';
+}
+
 export async function svgElementToPngDataUrl(
   svgEl: SVGSVGElement | null,
-  targetWidth = 1600
+  targetWidth = 2200
 ): Promise<{ dataUrl: string; width: number; height: number } | null> {
   if (!svgEl) return null;
   try {
@@ -38,8 +63,18 @@ export async function svgElementToPngDataUrl(
 
     const cloned = svgEl.cloneNode(true) as SVGSVGElement;
     cloned.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    cloned.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
     cloned.setAttribute('width', String(outW));
     cloned.setAttribute('height', String(outH));
+
+    // Ensure embedded <image href="..."> works on strict SVG rasterizers
+    cloned.querySelectorAll('image').forEach((imgEl) => {
+      const href = imgEl.getAttribute('href') || imgEl.getAttribute('xlink:href');
+      if (href) {
+        imgEl.setAttribute('href', href);
+        imgEl.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', href);
+      }
+    });
 
     const serializer = new XMLSerializer();
     const svgString = serializer.serializeToString(cloned);
@@ -72,24 +107,54 @@ export async function svgElementToPngDataUrl(
   }
 }
 
-function addPageHeader(doc: jsPDF, title: string, project: ProjectRecord, pageNum: number) {
+function drawTopBar(doc: jsPDF, title: string, project: ProjectRecord, company?: CompanyProfile) {
   const pw = doc.internal.pageSize.getWidth();
+  const brand = company?.tradeName?.trim() || 'NDS SMART DESIGN';
   doc.setFillColor(...NAVY);
-  doc.rect(0, 0, pw, 16, 'F');
+  doc.rect(0, 0, pw, 15, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
-  doc.text('NDS SMART DESIGN  |  NDS CFTV Digital', 14, 10.5);
+  doc.setFontSize(8.8);
+  doc.text(`${brand}  |  NDS CFTV Digital`, 14, 9.8);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text(`${title}  ·  ${project.projectTitle}`, pw - 14, 10.5, { align: 'right' });
+  doc.setFontSize(8.2);
+  doc.text(`${title}  ·  ${project.projectTitle}`, pw - 14, 9.8, { align: 'right' });
+}
 
+function drawFooterLine(doc: jsPDF, company?: CompanyProfile, pageLabel?: string) {
+  const pw = doc.internal.pageSize.getWidth();
+  const ph = doc.internal.pageSize.getHeight();
   doc.setDrawColor(...BORDER);
-  doc.line(14, 282, pw - 14, 282);
+  doc.line(14, ph - 14, pw - 14, ph - 14);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.1);
   doc.setTextColor(...MUTED);
-  doc.setFontSize(7.5);
-  doc.text('Inteligência que dimensiona. Engenharia que protege.  ·  Valores estimados sujeitos a conferência em campo.', 14, 288);
-  doc.text(`Página ${pageNum}`, pw - 14, 288, { align: 'right' });
+  const info = company
+    ? [company.phone, company.website, company.footerPhrase || 'Inteligência que dimensiona. Engenharia que protege.']
+        .filter(Boolean)
+        .join('  ·  ')
+    : 'Inteligência que dimensiona. Engenharia que protege.  ·  Valores estimados sujeitos a conferência em campo.';
+  doc.text(info, 14, ph - 9);
+  if (pageLabel) {
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...SLATE_TEXT);
+    doc.text(pageLabel, pw - 14, ph - 9, { align: 'right' });
+  }
+}
+
+function stampUnifiedPageNumbers(doc: jsPDF, startPage = 2) {
+  const total = doc.getNumberOfPages();
+  for (let p = startPage; p <= total; p++) {
+    doc.setPage(p);
+    const pw = doc.internal.pageSize.getWidth();
+    const ph = doc.internal.pageSize.getHeight();
+    doc.setFillColor(255, 255, 255);
+    doc.rect(pw - 42, ph - 13, 30, 8, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...MUTED);
+    doc.text(`Página ${p} de ${total}`, pw - 14, ph - 9, { align: 'right' });
+  }
 }
 
 function sectionTitle(doc: jsPDF, y: number, num: string, text: string): number {
@@ -99,514 +164,342 @@ function sectionTitle(doc: jsPDF, y: number, num: string, text: string): number 
   doc.setFontSize(9);
   doc.text(num, 14, y);
   doc.setTextColor(...NAVY);
-  doc.setFontSize(13);
+  doc.setFontSize(12.5);
   doc.text(text, 23, y);
   doc.setDrawColor(...BORDER);
   doc.line(14, y + 3, pw - 14, y + 3);
-  return y + 10;
+  return y + 9.5;
 }
 
+/**
+ * Wrapped key-value row: prevents long strings (such as RAID / Discos allocations)
+ * from ever overflowing past their column or the right page margin.
+ */
 function drawKeyValueRow(doc: jsPDF, y: number, pairs: [string, string][]): number {
   const colW = (doc.internal.pageSize.getWidth() - 28) / pairs.length;
+  let maxLines = 1;
+
   pairs.forEach(([k, v], i) => {
     const x = 14 + i * colW;
+    const availW = colW - 3.5;
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
+    doc.setFontSize(7.4);
     doc.setTextColor(...MUTED);
     doc.text(k, x, y);
+
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
+    doc.setFontSize(8.8);
     doc.setTextColor(...SLATE_TEXT);
-    doc.text(v || '—', x, y + 4.5);
+    const wrapped = doc.splitTextToSize(v || '—', availW).slice(0, 3);
+    if (wrapped.length > maxLines) maxLines = wrapped.length;
+    doc.text(wrapped, x, y + 4.3);
   });
-  return y + 11;
+
+  return y + 6.5 + maxLines * 4.2;
 }
 
-export async function exportTechnicalReportPdf(
+function renderStandardCoverPage(
+  doc: jsPDF,
   project: ProjectRecord,
+  company: CompanyProfile,
   calc: ProjectCalculations,
-  topologySvgEl?: SVGSVGElement | null
-): Promise<void> {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  subtitle: string,
+  includedLabels: string[],
+  logoImg: ResolvedPdfImage | null,
+  showTechKpis: boolean
+) {
   const pw = doc.internal.pageSize.getWidth();
   const ph = doc.internal.pageSize.getHeight();
-  let pageNum = 1;
+  const brandMain = company.tradeName?.trim() || 'NDS SMART DESIGN';
+  const brandSub = company.brandSubtitle?.trim() || 'CFTV DIGITAL';
+  const proposalRef = project.commercial.proposalRef || '#NDS-0104';
+  const issueDateStr = formatDateBR(
+    project.commercial.issueDate || project.projectDate || new Date().toISOString().slice(0, 10)
+  );
 
-  // COVER PAGE
   doc.setFillColor(...NAVY);
   doc.rect(0, 0, pw, ph, 'F');
-  doc.setFillColor(...TECH);
-  doc.rect(0, 0, 8, ph, 'F');
+  doc.setFillColor(...ORANGE);
+  doc.rect(0, 0, 7.5, ph, 'F');
 
-  doc.setTextColor(148, 163, 184);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('NDS CFTV DIGITAL', 24, 38);
+  let headerTextX = 24;
+  if (logoImg) {
+    try {
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(24, 28, 22, 22, 3, 3, 'F');
+      doc.addImage(logoImg.dataUrl, logoImg.format, 25.5, 29.5, 19, 19, undefined, 'FAST');
+      headerTextX = 52;
+    } catch {
+      headerTextX = 24;
+    }
+  }
 
   doc.setTextColor(255, 255, 255);
-  doc.setFontSize(30);
-  doc.text('NDS SMART DESIGN', 24, 56);
-
-  doc.setTextColor(56, 189, 248);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(12);
-  doc.text('Inteligência que dimensiona. Engenharia que protege.', 24, 66);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text(brandMain.toUpperCase(), headerTextX, 37);
+  doc.setTextColor(251, 146, 60);
+  doc.setFontSize(9.5);
+  doc.text(brandSub.toUpperCase(), headerTextX, 43);
 
   doc.setDrawColor(...NAVY_MID);
-  doc.line(24, 82, pw - 24, 82);
+  doc.line(24, 62, pw - 24, 62);
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(18);
-  doc.text('RELATÓRIO TÉCNICO DE ENGENHARIA', 24, 102);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(12);
-  doc.setTextColor(203, 213, 225);
-  doc.text('Dimensionamento de CFTV IP e Redes Estruturadas', 24, 111);
+  doc.setFontSize(22);
+  doc.text(doc.splitTextToSize(project.projectTitle || 'Projeto de Monitoramento CFTV', pw - 48).slice(0, 2), 24, 80);
 
-  // Project box on cover
+  doc.setTextColor(125, 211, 252);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(11.5);
+  doc.text(subtitle, 24, 98);
+
+  if (includedLabels.length > 0) {
+    doc.setFontSize(8.2);
+    doc.setTextColor(203, 213, 225);
+    doc.text(`CONTEÚDO:  ${includedLabels.join('  ·  ')}`, 24, 107);
+  }
+
+  // Project box
   doc.setFillColor(...NAVY_MID);
-  doc.roundedRect(24, 134, pw - 48, 86, 3, 3, 'F');
+  doc.roundedRect(24, 124, pw - 48, 86, 3, 3, 'F');
   const coverRows: [string, string][] = [
-    ['Projeto', project.projectTitle],
-    ['Cliente / Empresa', `${project.clientName || '—'}  ·  ${project.companyName || '—'}`],
+    ['Cliente / Empresa', `${project.clientName || '—'}${project.companyName ? `  ·  ${project.companyName}` : ''}`],
     ['Endereço da Instalação', project.address || '—'],
-    ['Tipo de Instalação', project.installationType],
-    ['Responsável Técnico', project.technicalLead || '—'],
-    ['Data do Projeto', formatDateBR(project.projectDate || new Date().toISOString().slice(0, 10))],
+    ['Tipo de Ambiente', project.installationType],
+    ['Referência / Emissão', `${proposalRef}  ·  ${issueDateStr}`],
+    ['Responsável Técnico', company.technicalLead || project.technicalLead || '—'],
+    ['Contato', [company.phone, company.email, company.website].filter(Boolean).join('  ·  ') || '—'],
   ];
-  let cy = 148;
+  let cy = 138;
   coverRows.forEach(([k, v]) => {
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
+    doc.setFontSize(7.6);
     doc.setTextColor(148, 163, 184);
     doc.text(k, 32, cy);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10.5);
+    doc.setFontSize(10);
     doc.setTextColor(255, 255, 255);
-    doc.text(doc.splitTextToSize(v, pw - 80)[0] || '—', 32, cy + 5);
-    cy += 12.5;
+    doc.text(doc.splitTextToSize(v, pw - 78)[0] || '—', 32, cy + 4.8);
+    cy += 12.2;
   });
 
-  // Summary strip
-  const kpis: [string, string][] = [
-    ['Câmeras', `${formatIntBR(calc.cameras.totalCameras)} un`],
-    ['Orç. PoE Req.', `${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 0)} W`],
-    ['Tráfego Total', `${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)} Mbps`],
-    ['Retenção', `${formatNumberBR(calc.storage.requiredNetStorageTB, 1)} TB`],
-  ];
-  kpis.forEach(([label, val], idx) => {
-    const bx = 24 + idx * 41.5;
+  if (showTechKpis) {
+    const kpis: [string, string][] = [
+      ['Câmeras', `${formatIntBR(calc.cameras.totalCameras)} un`],
+      ['Orç. PoE Req.', `${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 0)} W`],
+      ['Tráfego Vídeo', `${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)} Mbps`],
+      ['Retenção', `${formatNumberBR(calc.storage.requiredNetStorageTB, 1)} TB`],
+    ];
+    kpis.forEach(([label, val], idx) => {
+      const bx = 24 + idx * 41.5;
+      doc.setFillColor(14, 32, 60);
+      doc.roundedRect(bx, 228, 38, 22, 2, 2, 'F');
+      doc.setFontSize(7.5);
+      doc.setTextColor(148, 163, 184);
+      doc.setFont('helvetica', 'normal');
+      doc.text(label, bx + 4, 236);
+      doc.setFontSize(11);
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.text(val, bx + 4, 244);
+    });
+  } else {
     doc.setFillColor(14, 32, 60);
-    doc.roundedRect(bx, 236, 38, 22, 2, 2, 'F');
-    doc.setFontSize(7.5);
-    doc.setTextColor(148, 163, 184);
+    doc.roundedRect(24, 228, pw - 48, 22, 2.5, 2.5, 'F');
     doc.setFont('helvetica', 'normal');
-    doc.text(label, bx + 4, 244);
-    doc.setFontSize(11.5);
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.text(val, bx + 4, 252);
-  });
-
-  // PAGE 2: OBJECTIVE, CAMERAS, CABLING, POE
-  doc.addPage();
-  pageNum++;
-  addPageHeader(doc, 'Relatório Técnico', project, pageNum);
-  let y = 26;
-
-  y = sectionTitle(doc, y, '01', 'Objetivo e Escopo Técnico');
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.setTextColor(...SLATE_TEXT);
-  const objLines = doc.splitTextToSize(project.objective || 'Dimensionamento técnico completo do sistema CFTV IP.', pw - 28);
-  doc.text(objLines, 14, y);
-  y += objLines.length * 4.8 + 8;
-
-  y = sectionTitle(doc, y, '02', 'Dimensionamento de Câmeras IP');
-  doc.setFillColor(241, 245, 249);
-  doc.rect(14, y - 4, pw - 28, 7, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.setTextColor(...NAVY);
-  doc.text('Grupo / Modelo', 16, y + 0.8);
-  doc.text('Tipo', 72, y + 0.8);
-  doc.text('Qtd', 94, y + 0.8);
-  doc.text('Res. / FPS', 106, y + 0.8);
-  doc.text('Codec', 129, y + 0.8);
-  doc.text('Bitrate', 146, y + 0.8);
-  doc.text('Potência', 164, y + 0.8);
-  doc.text('Alim.', 182, y + 0.8);
-  y += 6;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
-  calc.cameras.groupMetrics.forEach((m) => {
-    const g = m.group;
-    doc.setTextColor(...SLATE_TEXT);
-    doc.text(doc.splitTextToSize(`${g.name}${g.model ? ` (${g.model})` : ''}`, 53)[0], 16, y);
-    doc.text(g.cameraType, 72, y);
-    doc.text(String(g.quantity), 94, y);
-    doc.text(`${g.resolution === 'Personalizada' ? g.customResolution || 'Pers.' : g.resolution} / ${g.fps}`, 106, y);
-    doc.text(g.codec, 129, y);
-    doc.text(`${formatNumberBR(g.bitrateMbps, 1)} Mbps`, 146, y);
-    doc.text(`${formatNumberBR(g.powerWatts, 1)} W`, 164, y);
-    doc.text(g.powerMethod, 182, y);
-    doc.setDrawColor(...BORDER);
-    doc.line(14, y + 2, pw - 14, y + 2);
-    y += 6.2;
-  });
-  y += 5;
-
-  y = sectionTitle(doc, y, '03', 'Cabeamento Estruturado (Ref. 90 m / 100 m)');
-  y = drawKeyValueRow(doc, y, [
-    ['Categoria / Blindagem', `${project.cabling.category} · ${project.cabling.shielding}`],
-    ['Ambiente', project.cabling.environment],
-    ['Total de Pontos', `${formatIntBR(calc.cabling.totalPoints)} pts`],
-    ['Distância Máxima', `${formatNumberBR(calc.cabling.maxDistanceM, 1)} m`],
-  ]);
-  y = drawKeyValueRow(doc, y, [
-    ['Metragem Permanente', `${formatNumberBR(calc.cabling.totalPermanentCableM, 1)} m`],
-    ['Total c/ Sobras e Term.', `${formatIntBR(calc.cabling.totalWithSlackRoundedM)} m`],
-    ['Caixas 305 m', `${formatIntBR(calc.cabling.boxes305m)} cx`],
-    ['Patch Panels / Cords', `${formatIntBR(calc.cabling.patchPanels24p)} pp / ${formatIntBR(calc.cabling.patchCords)} pc`],
-  ]);
-  y += 4;
-
-  y = sectionTitle(doc, y, '04', 'Dimensionamento PoE (IEEE 802.3af / at / bt)');
-  y = drawKeyValueRow(doc, y, [
-    ['Carga Nominal PD', `${formatNumberBR(calc.poe.totalPdNominalW, 1)} W`],
-    ['Perda no Cabeamento', `${formatNumberBR(calc.poe.totalCableLossW, 1)} W (${formatNumberBR(project.network.cableLossPercent, 0)}%)`],
-    ['Orç. Req. (c/ margens)', `${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 1)} W`],
-    ['Orçamento Instalado', `${formatNumberBR(calc.poe.installedPoEBudgetW, 1)} W`],
-  ]);
-  y = drawKeyValueRow(doc, y, [
-    ['Padrão Máx. Exigido', calc.cameras.highestPoEStandard],
-    ['Maior Carga / Porta', `${formatNumberBR(calc.cameras.highestSingleCameraPdW, 1)} W`],
-    ['Uso do Orçamento PoE', `${formatNumberBR(calc.poe.poeUtilizationPct, 1)}%`],
-    [
-      'Switches (Inst. / Ref.)',
-      `${formatIntBR(calc.switches.totalSwitchUnits)} inst. / ${formatIntBR(calc.poe.recommendedSwitchCount24x370W)} ref.`,
-    ],
-  ]);
-  y += 4;
-
-  const nvrCount = Math.max(1, Math.round(project.storage.nvrCount || 1));
-  y = sectionTitle(doc, y, '05', 'Switches, Rede e Armazenamento NVR');
-  y = drawKeyValueRow(doc, y, [
-    ['Tráfego Vídeo Bruto', `${formatNumberBR(calc.network.rawVideoTrafficMbps, 1)} Mbps`],
-    ['Tráfego c/ Margens', `${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 1)} Mbps`],
-    ['Uso Uplink Principal', `${formatNumberBR(calc.network.uplinkUtilizationPct, 1)}% (${formatIntBR(calc.network.uplinkCapacityMbps)} Mbps)`],
-    ['Backbone Fibra', calc.network.fiberBackboneRecommended ? 'Recomendado' : 'Opcional'],
-  ]);
-  y = drawKeyValueRow(doc, y, [
-    ['Consumo Diário', `${formatNumberBR(calc.storage.dailyStorageTB, 3)} TB/dia`],
-    ['Consumo Mensal', `${formatNumberBR(calc.storage.monthlyStorageTB, 2)} TB/mês`],
-    ['Líquido Retenção', `${formatNumberBR(calc.storage.requiredNetStorageTB, 2)} TB`],
-    ['RAID / Discos', `${project.storage.raidLevel} · ${formatDiskAllocation(calc.storage.recommendedDiskCount, project.storage.diskCapacityTB, nvrCount)}`],
-  ]);
-  y = drawKeyValueRow(doc, y, [
-    ['Capacidade Útil RAID', `${formatNumberBR(calc.storage.usableCapacityTB, 2)} TB`],
-    ['Retenção (Alvo / Est.)', `${formatIntBR(project.storage.retentionDays)}d / ~${formatNumberBR(calc.storage.retentionEstimateWithRecommendedDisksDays, 0)}d`],
-    ['Canais NVR', `${formatIntBR(calc.cameras.totalCameras)}/${formatIntBR(calc.storage.nvrTotalChannels)}`],
-    ['Throughput NVR', `${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)}/${formatIntBR(calc.storage.nvrTotalIncomingMbps)} Mbps`],
-  ]);
-
-  // PAGE 3: TOPOLOGY & DIAGNOSTICS
-  doc.addPage();
-  pageNum++;
-  addPageHeader(doc, 'Topologia e Diagnóstico', project, pageNum);
-  y = 26;
-
-  if (topologySvgEl) {
-    y = sectionTitle(doc, y, '06', 'Diagrama de Topologia da Infraestrutura');
-    const img = await svgElementToPngDataUrl(topologySvgEl, 1500);
-    if (img) {
-      const boxW = pw - 28;
-      const boxH = Math.min(92, (img.height / img.width) * boxW);
-      doc.setDrawColor(...BORDER);
-      doc.rect(14, y, boxW, boxH);
-      doc.addImage(img.dataUrl, 'PNG', 14, y, boxW, boxH);
-      y += boxH + 10;
-    }
-  }
-
-  y = sectionTitle(doc, y, '07', 'Diagnóstico Inteligente e Recomendações');
-  calc.diagnostics.slice(0, 7).forEach((d) => {
-    if (y > 250) {
-      doc.addPage();
-      pageNum++;
-      addPageHeader(doc, 'Diagnóstico (cont.)', project, pageNum);
-      y = 26;
-    }
-    const color =
-      d.severity === 'critical' ? RED : d.severity === 'warning' ? AMBER : d.severity === 'ok' ? GREEN : TECH;
-    const tag =
-      d.severity === 'critical' ? 'CRÍTICO' : d.severity === 'warning' ? 'ATENÇÃO' : d.severity === 'ok' ? 'OK' : 'INFO';
-    const tagLabel = `[${tag}] ${d.category}`;
-    doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.2);
-    doc.setTextColor(...color);
-    doc.text(tagLabel, 14, y);
-    const tagW = doc.getTextWidth(tagLabel);
-    const titleX = 14 + tagW + 3;
-    const availTitleW = pw - 14 - titleX;
-    doc.setTextColor(...NAVY);
-    if (availTitleW >= 60) {
-      const titleLines = doc.splitTextToSize(d.title, availTitleW);
-      doc.text(titleLines, titleX, y);
-      y += Math.max(1, titleLines.length) * 4.2 + 0.6;
-    } else {
-      y += 4.2;
-      const titleLines = doc.splitTextToSize(d.title, pw - 28);
-      doc.text(titleLines, 14, y);
-      y += Math.max(1, titleLines.length) * 4.2 + 0.6;
-    }
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
-    doc.setTextColor(...SLATE_TEXT);
-    const rec = doc.splitTextToSize(`Recomendação: ${d.recommendation}  Correção: ${d.fixSuggestion}`, pw - 28);
-    doc.text(rec, 14, y);
-    y += rec.length * 3.8 + 4;
-  });
-
-  // PAGE 4: BOM & CONCLUSION
-  doc.addPage();
-  pageNum++;
-  addPageHeader(doc, 'Lista de Materiais e Conclusão', project, pageNum);
-  y = 26;
-
-  y = sectionTitle(doc, y, '08', 'Lista de Materiais Estimada');
-  doc.setFillColor(241, 245, 249);
-  doc.rect(14, y - 4, pw - 28, 7, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.setTextColor(...NAVY);
-  doc.text('Item / Especificação', 16, y + 0.8);
-  doc.text('Categoria', 132, y + 0.8);
-  doc.text('Qtd', 168, y + 0.8);
-  doc.text('Un.', 182, y + 0.8);
-  y += 6;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
-  calc.materials.forEach((m) => {
-    if (y > 235) {
-      doc.addPage();
-      pageNum++;
-      addPageHeader(doc, 'Lista de Materiais (cont.)', project, pageNum);
-      y = 26;
-    }
-    doc.setTextColor(...SLATE_TEXT);
-    doc.text(doc.splitTextToSize(m.description, 112)[0], 16, y);
-    doc.text(m.category, 132, y);
-    doc.text(String(m.quantity), 168, y);
-    doc.text(m.unit, 182, y);
-    doc.setDrawColor(...BORDER);
-    doc.line(14, y + 2, pw - 14, y + 2);
-    y += 5.8;
-  });
-
-  y += 8;
-  if (y > 225) {
-    doc.addPage();
-    pageNum++;
-    addPageHeader(doc, 'Conclusão Técnica', project, pageNum);
-    y = 26;
+    doc.setTextColor(203, 213, 225);
+    doc.text(
+      `Resumo do Projeto: ${formatIntBR(calc.cameras.totalCameras)} câmera(s)  ·  ${formatIntBR(calc.cabling.boxes305m)} caixa(s) de cabo 305 m  ·  Investimento: ${formatBRL(calc.commercial.finalPrice)}`,
+      pw / 2,
+      241,
+      { align: 'center' }
+    );
   }
-  y = sectionTitle(doc, y, '09', 'Conclusão Técnica');
-  const criticalCount = calc.diagnostics.filter((d) => d.severity === 'critical').length;
-  const warningCount = calc.diagnostics.filter((d) => d.severity === 'warning').length;
-  const conclusionText =
-    criticalCount > 0
-      ? `Foram identificados ${criticalCount} ponto(s) crítico(s) e ${warningCount} ponto(s) de atenção que devem ser corrigidos antes da implantação. Recomenda-se revisar os switches, enlaces excedentes e/ou capacidade de NVR conforme as diretrizes da seção 07.`
-      : warningCount > 0
-      ? `O dimensionamento encontra-se funcional com ${warningCount} recomendação(ões) de atenção preventiva. Recomenda-se validar as condições físicas em campo, aterramento e datasheets dos fabricantes antes da aquisição.`
-      : `A arquitetura proposta encontra-se tecnicamente equilibrada para atender ${formatIntBR(calc.cameras.totalCameras)} câmeras IP, tráfego estimado de ${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 1)} Mbps, carga PoE com margens de ${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 1)} W e retenção alvo de ${formatIntBR(project.storage.retentionDays)} dias (estimativa ~${formatNumberBR(calc.storage.retentionEstimateWithRecommendedDisksDays, 0)} dias) em ${project.storage.raidLevel}.`;
+
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(...SLATE_TEXT);
-  doc.text(doc.splitTextToSize(conclusionText, pw - 28), 14, y);
-  y += 22;
-
-  doc.setDrawColor(...BORDER);
-  doc.line(14, y + 12, 92, y + 12);
   doc.setFontSize(8);
-  doc.setTextColor(...MUTED);
-  doc.text(`Responsável Técnico: ${project.technicalLead || '_____________________'}`, 14, y + 17);
-  doc.text(`Data: ${formatDateBR(project.projectDate)}`, pw - 14, y + 17, { align: 'right' });
-
-  doc.save(`NDS-Relatorio-Tecnico-${project.projectTitle.replace(/\s+/g, '-')}.pdf`);
+  doc.setTextColor(148, 163, 184);
+  doc.text(
+    company.footerPhrase || 'Inteligência que dimensiona. Engenharia que protege.',
+    pw / 2,
+    ph - 16,
+    { align: 'center' }
+  );
 }
 
-const PLAN_LABELS: Record<PlanTier, { name: string; desc: string }> = {
-  diagnostico: {
-    name: 'Plano 1 — Diagnóstico Técnico',
-    desc: 'Levantamento em campo, avaliação da infraestrutura existente, identificação de gargalos e parecer técnico.',
-  },
-  executivo: {
-    name: 'Plano 2 — Projeto Executivo',
-    desc: 'Dimensionamento completo de câmeras, cabeamento, PoE, switches, NVR, topologia, planta técnica e lista de materiais.',
-  },
-  implantacao: {
-    name: 'Plano 3 — Projeto e Implantação',
-    desc: 'Projeto executivo completo, fornecimento de equipamentos, instalação, configuração lógica (VLAN/QoS) e testes finais.',
-  },
-};
-
-export async function exportCommercialProposalPdf(
+function appendCommercialPages(
+  doc: jsPDF,
   project: ProjectRecord,
   calc: ProjectCalculations,
-  companyInput?: CompanyProfile
-): Promise<void> {
-  const company = companyInput || DEFAULT_COMPANY_PROFILE;
-  const comm = project.commercial;
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  company: CompanyProfile,
+  logoImg: ResolvedPdfImage | null,
+  itemImgs: (ResolvedPdfImage | null)[],
+  startNewPage: boolean
+) {
+  if (startNewPage) doc.addPage('a4', 'portrait');
   const pw = doc.internal.pageSize.getWidth();
   const ph = doc.internal.pageSize.getHeight();
+  const comm = project.commercial;
   const plan = PLAN_LABELS[comm.selectedPlan];
 
-  const proposalRef = comm.proposalRef || '#NDS-0100';
+  const proposalRef = comm.proposalRef || '#NDS-0104';
   const issueDateStr = formatDateBR(comm.issueDate || project.projectDate || new Date().toISOString().slice(0, 10));
   const validityLabel = comm.validityText?.trim() || `${formatIntBR(comm.validityDays || 7)} dias corridos`;
   const laborTotal = Math.max(0, comm.laborCost || 0) + Math.max(0, comm.installationCost || 0);
+  const brandMain = company.tradeName?.trim() || 'NDS CFTV';
+  const brandSub = company.brandSubtitle?.trim() || 'DIGITAL';
+  const tagline = company.tagline?.trim() || 'Soluções de monitoramento de alta performance';
 
-  // Pre-resolve logo and item photos safely (CORS failures return null without crashing)
-  const [logoImg, ...itemImgs] = await Promise.all([
-    resolveImageForPdf(company.logoUrl),
-    ...comm.items.map((it) => resolveImageForPdf(it.photoUrl)),
-  ]);
-
-  const drawFooter = () => {
-    doc.setDrawColor(...BORDER);
-    doc.line(14, ph - 16, pw - 14, ph - 16);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.2);
-    doc.setTextColor(...MUTED);
-    const leftLine = [company.address, company.phone, company.website].filter(Boolean).join('  ·  ');
-    if (leftLine) doc.text(leftLine, pw / 2, ph - 11.5, { align: 'center' });
-    doc.text(
-      company.footerPhrase || 'Inteligência que dimensiona. Engenharia que protege.',
-      pw / 2,
-      ph - 7.5,
-      { align: 'center' }
-    );
-  };
-
-  // Corporate header with logo & company info
-  doc.setFillColor(...NAVY);
-  doc.rect(0, 0, pw, 42, 'F');
-  doc.setFillColor(...TECH);
-  doc.rect(0, 42, pw, 2.2, 'F');
+  // Clean executive white header (zero technical jargon, zero [CRÍTICO] tags)
+  doc.setFillColor(255, 255, 255);
+  doc.rect(0, 0, pw, 46, 'F');
+  doc.setDrawColor(...BORDER);
+  doc.line(14, 44, pw - 14, 44);
 
   let textStartX = 14;
   if (logoImg) {
     try {
-      doc.setFillColor(255, 255, 255);
-      doc.roundedRect(14, 9, 26, 22, 1.5, 1.5, 'F');
-      doc.addImage(logoImg.dataUrl, logoImg.format, 15.5, 10.5, 23, 19, undefined, 'FAST');
-      textStartX = 45;
+      doc.setDrawColor(...BORDER);
+      doc.roundedRect(14, 10, 24, 24, 2, 2, 'S');
+      doc.addImage(logoImg.dataUrl, logoImg.format, 15, 11, 22, 22, undefined, 'FAST');
+      textStartX = 43;
     } catch {
       textStartX = 14;
     }
   }
 
-  doc.setTextColor(255, 255, 255);
+  doc.setTextColor(...NAVY);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14.5);
-  doc.text(company.legalName || 'NDS CFTV Digital', textStartX, 18);
+  doc.setFontSize(15);
+  doc.text(brandMain, textStartX, 16);
+  if (brandSub) {
+    doc.setTextColor(...ORANGE);
+    doc.setFontSize(7.5);
+    doc.text(brandSub.toUpperCase(), textStartX, 20.5);
+  }
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(203, 213, 225);
-  if (company.cnpj) doc.text(`CNPJ: ${company.cnpj}`, textStartX, 24);
-  doc.setTextColor(125, 211, 252);
-  doc.text([company.phone, company.website].filter(Boolean).join('  ·  '), textStartX, company.cnpj ? 29.5 : 24.5);
-
-  // Proposal REF & Date right-aligned
-  doc.setTextColor(148, 163, 184);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.text('PROPOSTA COMERCIAL', pw - 14, 15, { align: 'right' });
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(13);
-  doc.text(proposalRef, pw - 14, 22.5, { align: 'right' });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(203, 213, 225);
-  doc.text(`Emissão: ${issueDateStr}`, pw - 14, 29, { align: 'right' });
-  doc.text(plan.name, pw - 14, 34.5, { align: 'right' });
-
-  let y = 54;
-  y = drawKeyValueRow(doc, y, [
-    ['Cliente', project.clientName || '—'],
-    ['Empresa', project.companyName || '—'],
-    ['Projeto', project.projectTitle || '—'],
-    ['Validade', validityLabel],
-  ]);
-
-  if (project.address) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.2);
-    doc.setTextColor(...MUTED);
-    doc.text(`Local da instalação: ${project.address}`, 14, y - 1);
-    y += 6;
+  doc.setFontSize(6.8);
+  doc.setTextColor(...SLATE_TEXT);
+  let cy = brandSub ? 25 : 21.5;
+  if (company.phone) { doc.text(`Tel: ${company.phone}`, textStartX, cy); cy += 3.3; }
+  if (company.email) { doc.text(`E-mail: ${company.email.toUpperCase()}`, textStartX, cy); cy += 3.3; }
+  if (company.website) { doc.text(company.website.toUpperCase(), textStartX, cy); cy += 3.3; }
+  if (company.legalName) { doc.text(company.legalName.toUpperCase(), textStartX, cy); cy += 3.3; }
+  if (company.cnpj) { doc.text(`CNPJ: ${company.cnpj}`, textStartX, cy); cy += 3.3; }
+  if (company.address) {
+    const addrLines = doc.splitTextToSize(company.address.toUpperCase(), 85).slice(0, 2);
+    doc.text(addrLines, textStartX, cy);
   }
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.3);
-  doc.setTextColor(...SLATE_TEXT);
-  const scopeLines = doc.splitTextToSize(`Escopo: ${plan.desc}`, pw - 28);
-  doc.text(scopeLines, 14, y + 1);
-  y += scopeLines.length * 4 + 7;
-
-  // 01 — Items Table (SALE PRICES ONLY — internal cost and margin are never shown!)
-  y = sectionTitle(doc, y, '01', 'Equipamentos e Materiais');
-  const headerH = 7;
-  doc.setFillColor(241, 245, 249);
-  doc.rect(14, y - 4, pw - 28, headerH, 'F');
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
+  // Right side: PROPOSTA + orange badge + Emissão + REF
   doc.setTextColor(...NAVY);
-  doc.text('Foto', 16, y + 0.8);
-  doc.text('Descrição', 32, y + 0.8);
-  doc.text('Qtd', 124, y + 0.8, { align: 'center' });
-  doc.text('Unitário (R$)', 158, y + 0.8, { align: 'right' });
-  doc.text('Total (R$)', pw - 16, y + 0.8, { align: 'right' });
-  y += 6.5;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(19);
+  doc.text('PROPOSTA', pw - 14, 17, { align: 'right' });
+  doc.setFillColor(...ORANGE);
+  doc.roundedRect(pw - 64, 20, 50, 7.5, 3.5, 3.5, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(6.5);
+  doc.text('COMERCIAL PROFISSIONAL', pw - 39, 24.8, { align: 'center' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(...MUTED);
+  doc.text(`EMISSÃO: ${issueDateStr}`, pw - 14, 33, { align: 'right' });
+  doc.text(`REF: ${proposalRef}`, pw - 14, 37.5, { align: 'right' });
+
+  // Soft gray client card
+  let y = 51;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(...BORDER);
+  doc.roundedRect(14, y, pw - 28, 22, 2, 2, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.8);
+  doc.setTextColor(...MUTED);
+  doc.text('DADOS DO CLIENTE', 18, y + 6);
+  doc.setFontSize(10.5);
+  doc.setTextColor(...NAVY);
+  doc.text((project.companyName || project.clientName || '—').toUpperCase(), 18, y + 12);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  doc.setTextColor(...SLATE_TEXT);
+  const clientLine = [
+    project.companyName && project.clientName ? `A/C: ${project.clientName}` : '',
+    project.address ? `ENDEREÇO: ${project.address.toUpperCase()}` : '',
+  ]
+    .filter(Boolean)
+    .join('  ·  ');
+  if (clientLine) doc.text(doc.splitTextToSize(clientLine, 110)[0], 18, y + 17.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.8);
+  doc.setTextColor(...MUTED);
+  doc.text(doc.splitTextToSize(tagline.toUpperCase(), 60), pw - 18, y + 8, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.6);
+  doc.text(plan.name.toUpperCase(), pw - 18, y + 16.5, { align: 'right' });
+
+  y += 30;
+
+  // Numbered Items Table (SALE PRICES ONLY — internal cost and margin strictly hidden!)
+  const drawItemsHeader = () => {
+    doc.setFillColor(241, 245, 249);
+    doc.rect(14, y - 4, pw - 28, 7, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.4);
+    doc.setTextColor(...NAVY);
+    doc.text('ITEM', 20, y + 0.8, { align: 'center' });
+    doc.text('DESCRIÇÃO', 30, y + 0.8);
+    doc.text('QTD', 130, y + 0.8, { align: 'center' });
+    doc.text('UNITÁRIO', 160, y + 0.8, { align: 'right' });
+    doc.text('VALOR TOTAL', pw - 16, y + 0.8, { align: 'right' });
+    y += 6.5;
+  };
+  drawItemsHeader();
 
   comm.items.forEach((it, idx) => {
-    const descLines = doc.splitTextToSize(it.description || '—', 84).slice(0, 3);
     const hasImg = Boolean(itemImgs[idx]);
+    const textX = hasImg ? 45 : 30;
+    const textW = hasImg ? 78 : 93;
+    const descLines = doc.splitTextToSize((it.description || '—').toUpperCase(), textW).slice(0, 3);
     const rowH = Math.max(hasImg ? 13 : 8.5, descLines.length * 3.8 + 4);
-    if (y + rowH > ph - 30) {
-      drawFooter();
-      doc.addPage();
+    if (y + rowH > ph - 28) {
+      drawFooterLine(doc, company);
+      doc.addPage('a4', 'portrait');
       y = 20;
+      drawItemsHeader();
     }
+
+    const midY = y + (hasImg ? 5 : 3.2);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...MUTED);
+    doc.text(String(idx + 1), 20, midY, { align: 'center' });
 
     const img = itemImgs[idx];
     if (img) {
       try {
         doc.setDrawColor(...BORDER);
-        doc.rect(15.5, y - 1, 12, 11);
-        doc.addImage(img.dataUrl, img.format, 16, y - 0.5, 11, 10, undefined, 'FAST');
+        doc.rect(30, y - 1, 11.5, 10.5);
+        doc.addImage(img.dataUrl, img.format, 30.5, y - 0.5, 10.5, 9.5, undefined, 'FAST');
       } catch {
-        // Ignore bad image gracefully
+        // Ignore broken image gracefully
       }
-    } else {
-      doc.setFontSize(7);
-      doc.setTextColor(...MUTED);
-      doc.text('—', 21.5, y + 4.5, { align: 'center' });
     }
 
     const saleUnit = computeSaleUnitPrice(it.unitPrice, comm);
     const saleTotal = Math.max(0, it.quantity) * saleUnit;
-    const midY = y + (hasImg ? 5 : 3.2);
 
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.3);
+    doc.setTextColor(...NAVY);
+    doc.text(descLines, textX, y + 3.2);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
     doc.setTextColor(...SLATE_TEXT);
-    doc.text(descLines, 32, y + 3);
-    doc.text(`${it.quantity} ${it.unit}`, 124, midY, { align: 'center' });
-    doc.text(formatBRL(saleUnit), 158, midY, { align: 'right' });
+    doc.text(`${it.quantity}`, 130, midY, { align: 'center' });
+    doc.text(formatBRL(saleUnit), 160, midY, { align: 'right' });
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(...NAVY);
     doc.text(formatBRL(saleTotal), pw - 16, midY, { align: 'right' });
@@ -616,12 +509,20 @@ export async function exportCommercialProposalPdf(
     doc.line(14, y - 1, pw - 14, y - 1);
   });
 
-  // 02 — Dedicated Labor & Installation Block
+  if (comm.items.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8);
+    doc.setTextColor(...MUTED);
+    doc.text('Nenhum item comercial adicionado ainda.', pw / 2, y + 4, { align: 'center' });
+    y += 12;
+  }
+
+  // Dedicated Labor & Installation Block
   if (laborTotal > 0 || comm.laborDuration || comm.laborDescription) {
     y += 5;
     if (y > ph - 60) {
-      drawFooter();
-      doc.addPage();
+      drawFooterLine(doc, company);
+      doc.addPage('a4', 'portrait');
       y = 20;
     }
     const laborDescLines = comm.laborDescription
@@ -655,8 +556,8 @@ export async function exportCommercialProposalPdf(
 
   // Totals & Highlighted Final Proposal Value
   if (y > ph - 95) {
-    drawFooter();
-    doc.addPage();
+    drawFooterLine(doc, company);
+    doc.addPage('a4', 'portrait');
     y = 22;
   }
   const summaryRows: [string, string][] = [
@@ -673,7 +574,7 @@ export async function exportCommercialProposalPdf(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.8);
     doc.setTextColor(...MUTED);
-    doc.text(k, 100, y);
+    doc.text(k, 96, y);
     doc.setTextColor(...SLATE_TEXT);
     doc.text(v, pw - 14, y, { align: 'right' });
     y += 6;
@@ -681,26 +582,26 @@ export async function exportCommercialProposalPdf(
 
   y += 2;
   doc.setFillColor(...NAVY);
-  doc.roundedRect(96, y, pw - 110, 18, 2.5, 2.5, 'F');
+  doc.roundedRect(92, y, pw - 106, 18, 2.5, 2.5, 'F');
   doc.setTextColor(125, 211, 252);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.text('VALOR TOTAL DA PROPOSTA', 102, y + 6.5);
+  doc.setFontSize(7.4);
+  doc.text('VALOR TOTAL DA PROPOSTA', 98, y + 6.5);
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(13.5);
   doc.text(formatBRL(calc.commercial.finalPrice), pw - 18, y + 12.2, { align: 'right' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7);
   doc.setTextColor(203, 213, 225);
-  doc.text(`Validade: ${validityLabel}`, 102, y + 13.5);
+  doc.text(`Validade: ${validityLabel}`, 98, y + 13.5);
   y += 26;
 
   // Conditions, Deadlines, Warranty & Signatures (never split across pages)
   const notesLines = comm.notes ? doc.splitTextToSize(comm.notes, pw - 28) : [];
   const bottomBlockNeeded = 68 + notesLines.length * 4;
   if (y + bottomBlockNeeded > ph - 20) {
-    drawFooter();
-    doc.addPage();
+    drawFooterLine(doc, company);
+    doc.addPage('a4', 'portrait');
     y = 22;
   }
 
@@ -733,7 +634,7 @@ export async function exportCommercialProposalPdf(
   }
 
   // Signature Boxes
-  const sigY = Math.max(y + 10, ph - 52);
+  const sigY = Math.max(y + 8, ph - 50);
   const boxW = (pw - 44) / 2;
   doc.setDrawColor(148, 163, 184);
   doc.line(16, sigY + 12, 16 + boxW, sigY + 12);
@@ -756,19 +657,21 @@ export async function exportCommercialProposalPdf(
     { align: 'center' }
   );
 
-  drawFooter();
-  doc.save(`NDS-Proposta-${proposalRef.replace(/[^a-zA-Z0-9_-]/g, '')}-${project.projectTitle.replace(/\s+/g, '-')}.pdf`);
+  drawFooterLine(doc, company);
 }
 
-export async function exportFloorPlanPdf(
-  svgEl: SVGSVGElement | null,
+function appendFloorPlanPage(
+  doc: jsPDF,
+  img: { dataUrl: string; width: number; height: number },
   project: ProjectRecord,
-  format: 'a4' | 'a3' = 'a3'
-): Promise<boolean> {
-  const img = await svgElementToPngDataUrl(svgEl, format === 'a3' ? 2400 : 1800);
-  if (!img) return false;
-
-  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format });
+  company: CompanyProfile,
+  format: 'a4' | 'a3',
+  startNewPage: boolean
+) {
+  const orientation: 'landscape' | 'portrait' = img.width >= img.height ? 'landscape' : 'portrait';
+  if (startNewPage) {
+    doc.addPage(format, orientation);
+  }
   const pw = doc.internal.pageSize.getWidth();
   const ph = doc.internal.pageSize.getHeight();
   const margin = 10;
@@ -776,52 +679,465 @@ export async function exportFloorPlanPdf(
 
   doc.setDrawColor(...NAVY);
   doc.setLineWidth(0.5);
-  doc.rect(margin, margin, pw - margin * 2, ph - margin * 2);
+  doc.rect(margin, margin, pw - margin * 2, ph - margin * 2 - 4);
 
   const availW = pw - margin * 2 - 4;
-  const availH = ph - margin * 2 - titleBarH - 4;
+  const availH = ph - margin * 2 - titleBarH - 8;
   const ratio = Math.min(availW / img.width, availH / img.height);
   const drawW = img.width * ratio;
   const drawH = img.height * ratio;
   const dx = margin + 2 + (availW - drawW) / 2;
   const dy = margin + 2 + (availH - drawH) / 2;
 
-  doc.addImage(img.dataUrl, 'PNG', dx, dy, drawW, drawH);
+  doc.addImage(img.dataUrl, 'PNG', dx, dy, drawW, drawH, undefined, 'FAST');
 
   // Engineering title block (carimbo)
-  const ty = ph - margin - titleBarH;
+  const ty = ph - margin - titleBarH - 4;
   doc.setFillColor(...NAVY);
   doc.rect(margin, ty, pw - margin * 2, titleBarH, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.text('NDS SMART PLAN  |  PLANTA TÉCNICA CFTV IP', margin + 6, ty + 9);
+  doc.setFontSize(11);
+  doc.text(`${company.tradeName?.trim() || 'NDS SMART PLAN'}  |  PLANTA BAIXA & LOCAÇÃO DE PONTOS`, margin + 6, ty + 8.5);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8);
   doc.setTextColor(203, 213, 225);
-  doc.text(`Projeto: ${project.projectTitle}  ·  Cliente: ${project.clientName || '—'}  ·  Formato: ${format.toUpperCase()}`, margin + 6, ty + 16);
+  doc.text(
+    doc.splitTextToSize(
+      `Projeto: ${project.projectTitle}  ·  Cliente: ${project.companyName || project.clientName || '—'}  ·  ${orientation === 'landscape' ? 'Paisagem' : 'Retrato'} ${format.toUpperCase()}`,
+      pw - margin * 2 - 12
+    )[0],
+    margin + 6,
+    ty + 15.5
+  );
 
   const camCount = project.floorPlan.nodes.filter((n) => n.type === 'camera').length;
   const swCount = project.floorPlan.nodes.filter((n) => n.type === 'switch').length;
   const cableTotal = project.floorPlan.cables.reduce((a, c) => a + c.estimatedLengthM, 0);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(56, 189, 248);
-  doc.text(
-    `Câmeras: ${formatIntBR(camCount)}  ·  Switches: ${formatIntBR(swCount)}  ·  Cabeamento: ${formatNumberBR(cableTotal, 1)} m  ·  Data: ${formatDateBR(project.projectDate)}`,
-    pw - margin - 6,
-    ty + 9,
-    { align: 'right' }
-  );
+  if (orientation === 'landscape') {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(56, 189, 248);
+    doc.text(
+      `Câmeras: ${formatIntBR(camCount)}  ·  Switches: ${formatIntBR(swCount)}  ·  Cabeamento: ${formatNumberBR(cableTotal, 1)} m  ·  ${formatDateBR(project.projectDate)}`,
+      pw - margin - 6,
+      ty + 8.5,
+      { align: 'right' }
+    );
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(203, 213, 225);
+    doc.text(
+      `Escala: ${project.floorPlan.scaleMetersPerPx ? `${formatNumberBR(1 / project.floorPlan.scaleMetersPerPx, 1)} px = 1 m` : 'Não calibrada'}`,
+      pw - margin - 6,
+      ty + 15.5,
+      { align: 'right' }
+    );
+  }
+}
+
+function appendTechnicalPages(
+  doc: jsPDF,
+  project: ProjectRecord,
+  calc: ProjectCalculations,
+  company: CompanyProfile,
+  topologyImg: { dataUrl: string; width: number; height: number } | null,
+  startNewPage: boolean
+) {
+  if (startNewPage) doc.addPage('a4', 'portrait');
+  const pw = doc.internal.pageSize.getWidth();
+  const ph = doc.internal.pageSize.getHeight();
+
+  drawTopBar(doc, 'Relatório Técnico', project, company);
+  let y = 24;
+
+  y = sectionTitle(doc, y, '01', 'Objetivo e Escopo Técnico');
   doc.setFont('helvetica', 'normal');
-  doc.setTextColor(203, 213, 225);
-  doc.text(
-    `Escala: ${project.floorPlan.scaleMetersPerPx ? `${formatNumberBR(1 / project.floorPlan.scaleMetersPerPx, 1)} px = 1 m` : 'Não calibrada'}  ·  NDS CFTV Digital`,
-    pw - margin - 6,
-    ty + 16,
-    { align: 'right' }
+  doc.setFontSize(9.2);
+  doc.setTextColor(...SLATE_TEXT);
+  const objLines = doc.splitTextToSize(
+    project.objective || 'Dimensionamento técnico completo do sistema CFTV IP.',
+    pw - 28
+  );
+  doc.text(objLines, 14, y);
+  y += objLines.length * 4.6 + 7;
+
+  y = sectionTitle(doc, y, '02', 'Dimensionamento de Câmeras IP');
+  doc.setFillColor(241, 245, 249);
+  doc.rect(14, y - 4, pw - 28, 7, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.4);
+  doc.setTextColor(...NAVY);
+  doc.text('Grupo / Modelo', 16, y + 0.8);
+  doc.text('Tipo', 72, y + 0.8);
+  doc.text('Qtd', 94, y + 0.8);
+  doc.text('Res. / FPS', 106, y + 0.8);
+  doc.text('Codec', 129, y + 0.8);
+  doc.text('Bitrate', 145, y + 0.8);
+  doc.text('Potência', 164, y + 0.8);
+  doc.text('Alim.', 181, y + 0.8);
+  y += 6;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.4);
+  calc.cameras.groupMetrics.forEach((m) => {
+    const g = m.group;
+    doc.setTextColor(...SLATE_TEXT);
+    doc.text(doc.splitTextToSize(`${g.name}${g.model ? ` (${g.model})` : ''}`, 53)[0], 16, y);
+    doc.text(g.cameraType, 72, y);
+    doc.text(String(g.quantity), 94, y);
+    doc.text(`${g.resolution === 'Personalizada' ? g.customResolution || 'Pers.' : g.resolution} / ${g.fps}`, 106, y);
+    doc.text(g.codec, 129, y);
+    doc.text(`${formatNumberBR(sanitizeBitrateMbps(g.bitrateMbps), 1)} Mbps`, 145, y);
+    doc.text(`${formatNumberBR(g.powerWatts, 1)} W`, 164, y);
+    doc.text(g.powerMethod, 181, y);
+    doc.setDrawColor(...BORDER);
+    doc.line(14, y + 2, pw - 14, y + 2);
+    y += 6;
+  });
+  y += 5;
+
+  y = sectionTitle(doc, y, '03', 'Cabeamento Estruturado (Ref. 90 m / 100 m)');
+  y = drawKeyValueRow(doc, y, [
+    ['Categoria / Blindagem', `${project.cabling.category} · ${project.cabling.shielding}`],
+    ['Ambiente', project.cabling.environment],
+    ['Total de Pontos', `${formatIntBR(calc.cabling.totalPoints)} pts`],
+    ['Modo / Fonte', project.cabling.cablingMode === 'manual' ? 'Manual (definido)' : `Auto (${formatNumberBR(calc.cabling.maxDistanceM, 1)} m máx)`],
+  ]);
+  y = drawKeyValueRow(doc, y, [
+    ['Metragem Permanente', `${formatNumberBR(calc.cabling.totalPermanentCableM, 1)} m`],
+    ['Total c/ Sobras e Term.', `${formatIntBR(calc.cabling.totalWithSlackRoundedM)} m`],
+    ['Caixas 305 m', `${formatIntBR(calc.cabling.boxes305m)} cx`],
+    ['Patch Panels / Cords', `${formatIntBR(calc.cabling.patchPanels24p)} pp / ${formatIntBR(calc.cabling.patchCords)} pc`],
+  ]);
+  y += 3.5;
+
+  y = sectionTitle(doc, y, '04', 'Dimensionamento PoE (IEEE 802.3af / at / bt)');
+  y = drawKeyValueRow(doc, y, [
+    ['Carga Nominal PD', `${formatNumberBR(calc.poe.totalPdNominalW, 1)} W`],
+    ['Perda no Cabeamento', `${formatNumberBR(calc.poe.totalCableLossW, 1)} W (${formatNumberBR(project.network.cableLossPercent, 0)}%)`],
+    ['Orç. Req. (c/ margens)', `${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 1)} W`],
+    ['Orçamento Instalado', `${formatNumberBR(calc.poe.installedPoEBudgetW, 1)} W`],
+  ]);
+  y = drawKeyValueRow(doc, y, [
+    ['Padrão Máx. Exigido', calc.cameras.highestPoEStandard],
+    ['Maior Carga / Porta', `${formatNumberBR(calc.cameras.highestSingleCameraPdW, 1)} W`],
+    ['Uso do Orçamento PoE', `${formatNumberBR(calc.poe.poeUtilizationPct, 1)}%`],
+    ['Switches (Inst. / Ref.)', `${formatIntBR(calc.switches.totalSwitchUnits)} inst. / ${formatIntBR(calc.poe.recommendedSwitchCount24x370W)} ref.`],
+  ]);
+  y += 3.5;
+
+  const nvrCount = Math.max(1, Math.round(project.storage.nvrCount || 1));
+  if (y > ph - 65) {
+    drawFooterLine(doc, company);
+    doc.addPage('a4', 'portrait');
+    drawTopBar(doc, 'Switches, Rede e Armazenamento', project, company);
+    y = 24;
+  }
+  y = sectionTitle(doc, y, '05', 'Switches, Rede e Armazenamento NVR');
+  y = drawKeyValueRow(doc, y, [
+    ['Tráfego Vídeo Bruto', `${formatNumberBR(calc.network.rawVideoTrafficMbps, 1)} Mbps`],
+    ['Tráfego c/ Margens', `${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 1)} Mbps`],
+    ['Uso Uplink Principal', `${formatNumberBR(calc.network.uplinkUtilizationPct, 1)}% (${formatIntBR(calc.network.uplinkCapacityMbps)} Mbps)`],
+    ['Backbone Fibra', calc.network.fiberBackboneRecommended ? 'Recomendado' : 'Opcional'],
+  ]);
+  y = drawKeyValueRow(doc, y, [
+    ['Consumo Diário', `${formatNumberBR(calc.storage.dailyStorageTB, 3)} TB/dia`],
+    ['Consumo Mensal', `${formatNumberBR(calc.storage.monthlyStorageTB, 2)} TB/mês`],
+    ['Líquido Retenção', `${formatNumberBR(calc.storage.requiredNetStorageTB, 2)} TB`],
+    [
+      'RAID / Discos',
+      `${project.storage.raidLevel} · ${formatDiskAllocation(calc.storage.recommendedDiskCount, project.storage.diskCapacityTB, nvrCount)}`,
+    ],
+  ]);
+  y = drawKeyValueRow(doc, y, [
+    ['Capacidade Útil RAID', `${formatNumberBR(calc.storage.usableCapacityTB, 2)} TB`],
+    ['Retenção (Alvo / Est.)', `${formatIntBR(project.storage.retentionDays)}d / ~${formatNumberBR(calc.storage.retentionEstimateWithRecommendedDisksDays, 0)}d`],
+    ['Canais NVR', `${formatIntBR(calc.cameras.totalCameras)}/${formatIntBR(calc.storage.nvrTotalChannels)}`],
+    ['Throughput NVR', `${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)}/${formatIntBR(calc.storage.nvrTotalIncomingMbps)} Mbps`],
+  ]);
+
+  drawFooterLine(doc, company);
+
+  // Topology & Diagnostics page
+  doc.addPage('a4', 'portrait');
+  drawTopBar(doc, 'Topologia e Diagnóstico', project, company);
+  y = 24;
+
+  if (topologyImg) {
+    y = sectionTitle(doc, y, '06', 'Diagrama de Topologia da Infraestrutura');
+    const boxW = pw - 28;
+    const boxH = Math.min(92, (topologyImg.height / topologyImg.width) * boxW);
+    doc.setDrawColor(...BORDER);
+    doc.rect(14, y, boxW, boxH);
+    doc.addImage(topologyImg.dataUrl, 'PNG', 14, y, boxW, boxH, undefined, 'FAST');
+    y += boxH + 10;
+  }
+
+  y = sectionTitle(doc, y, '07', 'Diagnóstico Inteligente e Recomendações');
+  calc.diagnostics.slice(0, 8).forEach((d) => {
+    if (y > 250) {
+      drawFooterLine(doc, company);
+      doc.addPage('a4', 'portrait');
+      drawTopBar(doc, 'Diagnóstico (cont.)', project, company);
+      y = 24;
+    }
+    const color =
+      d.severity === 'critical' ? RED : d.severity === 'warning' ? AMBER : d.severity === 'ok' ? GREEN : TECH;
+    const tag =
+      d.severity === 'critical' ? 'CRÍTICO' : d.severity === 'warning' ? 'ATENÇÃO' : d.severity === 'ok' ? 'OK' : 'INFO';
+    const tagLabel = `[${tag}] ${d.category}`;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(...color);
+    doc.text(tagLabel, 14, y);
+    const tagW = doc.getTextWidth(tagLabel);
+    const titleX = 14 + tagW + 3;
+    const availTitleW = pw - 14 - titleX;
+    doc.setTextColor(...NAVY);
+    if (availTitleW >= 60) {
+      const titleLines = doc.splitTextToSize(d.title, availTitleW);
+      doc.text(titleLines, titleX, y);
+      y += Math.max(1, titleLines.length) * 4.2 + 0.6;
+    } else {
+      y += 4.2;
+      const titleLines = doc.splitTextToSize(d.title, pw - 28);
+      doc.text(titleLines, 14, y);
+      y += Math.max(1, titleLines.length) * 4.2 + 0.6;
+    }
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...SLATE_TEXT);
+    const rec = doc.splitTextToSize(`Recomendação: ${d.recommendation}  Correção: ${d.fixSuggestion}`, pw - 28);
+    doc.text(rec, 14, y);
+    y += rec.length * 3.8 + 4;
+  });
+
+  drawFooterLine(doc, company);
+
+  // BOM & Conclusion page
+  doc.addPage('a4', 'portrait');
+  drawTopBar(doc, 'Lista de Materiais e Conclusão', project, company);
+  y = 24;
+
+  y = sectionTitle(doc, y, '08', 'Lista de Materiais Estimada');
+  doc.setFillColor(241, 245, 249);
+  doc.rect(14, y - 4, pw - 28, 7, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.4);
+  doc.setTextColor(...NAVY);
+  doc.text('Item / Especificação', 16, y + 0.8);
+  doc.text('Categoria', 132, y + 0.8);
+  doc.text('Qtd', 168, y + 0.8);
+  doc.text('Un.', 182, y + 0.8);
+  y += 6;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.4);
+  calc.materials.forEach((m) => {
+    if (y > 235) {
+      drawFooterLine(doc, company);
+      doc.addPage('a4', 'portrait');
+      drawTopBar(doc, 'Lista de Materiais (cont.)', project, company);
+      y = 24;
+    }
+    doc.setTextColor(...SLATE_TEXT);
+    doc.text(doc.splitTextToSize(m.description, 112)[0], 16, y);
+    doc.text(m.category, 132, y);
+    doc.text(String(m.quantity), 168, y);
+    doc.text(m.unit, 182, y);
+    doc.setDrawColor(...BORDER);
+    doc.line(14, y + 2, pw - 14, y + 2);
+    y += 5.8;
+  });
+
+  y += 8;
+  if (y > 225) {
+    drawFooterLine(doc, company);
+    doc.addPage('a4', 'portrait');
+    drawTopBar(doc, 'Conclusão Técnica', project, company);
+    y = 24;
+  }
+  y = sectionTitle(doc, y, '09', 'Conclusão Técnica');
+  const criticalCount = calc.diagnostics.filter((d) => d.severity === 'critical').length;
+  const warningCount = calc.diagnostics.filter((d) => d.severity === 'warning').length;
+  const conclusionText =
+    criticalCount > 0
+      ? `Foram identificados ${criticalCount} ponto(s) crítico(s) e ${warningCount} ponto(s) de atenção que devem ser corrigidos antes da implantação. Recomenda-se revisar os switches, enlaces excedentes e/ou capacidade de NVR conforme as diretrizes da seção 07.`
+      : warningCount > 0
+      ? `O dimensionamento encontra-se funcional com ${warningCount} recomendação(ões) de atenção preventiva. Recomenda-se validar as condições físicas em campo, aterramento e datasheets dos fabricantes antes da aquisição.`
+      : `A arquitetura proposta encontra-se tecnicamente equilibrada para atender ${formatIntBR(calc.cameras.totalCameras)} câmeras IP, tráfego estimado de ${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 1)} Mbps, carga PoE com margens de ${formatNumberBR(calc.poe.requiredBudgetWithMarginsW, 1)} W e retenção alvo de ${formatIntBR(project.storage.retentionDays)} dias (estimativa ~${formatNumberBR(calc.storage.retentionEstimateWithRecommendedDisksDays, 0)} dias) em ${project.storage.raidLevel}.`;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(...SLATE_TEXT);
+  doc.text(doc.splitTextToSize(conclusionText, pw - 28), 14, y);
+  y += 22;
+
+  doc.setDrawColor(...BORDER);
+  doc.line(14, y + 12, 92, y + 12);
+  doc.setFontSize(8);
+  doc.setTextColor(...MUTED);
+  doc.text(`Responsável Técnico: ${company.technicalLead || project.technicalLead || '_____________________'}`, 14, y + 17);
+  doc.text(`Data: ${formatDateBR(project.projectDate)}`, pw - 14, y + 17, { align: 'right' });
+
+  drawFooterLine(doc, company);
+}
+
+export async function exportTechnicalReportPdf(
+  project: ProjectRecord,
+  calc: ProjectCalculations,
+  topologySvgEl?: SVGSVGElement | null,
+  companyInput?: CompanyProfile,
+  floorPlanSvgEl?: SVGSVGElement | null,
+  hasFloorPlan = false
+): Promise<{ exportedFloorPlan: boolean }> {
+  const company = companyInput || DEFAULT_COMPANY_PROFILE;
+  const includeFloorPlan = Boolean(hasFloorPlan && floorPlanSvgEl);
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const [logoImg, topologyImg, floorPlanImg] = await Promise.all([
+    resolveImageForPdf(company.logoUrl),
+    svgElementToPngDataUrl(topologySvgEl || null, 1500),
+    includeFloorPlan ? svgElementToPngDataUrl(floorPlanSvgEl || null, 2200) : Promise.resolve(null),
+  ]);
+
+  const includedLabels = floorPlanImg
+    ? ['Planta Baixa', 'Dimensionamento', 'Topologia', 'Diagnóstico', 'Lista de Materiais']
+    : ['Dimensionamento', 'Topologia', 'Diagnóstico', 'Lista de Materiais'];
+
+  renderStandardCoverPage(
+    doc,
+    project,
+    company,
+    calc,
+    floorPlanImg
+      ? 'Planta Baixa & Dimensionamento Técnico de CFTV IP'
+      : 'Dimensionamento Técnico de CFTV IP e Rede Estruturada',
+    includedLabels,
+    logoImg,
+    true
   );
 
-  doc.save(`NDS-Planta-${format.toUpperCase()}-${project.projectTitle.replace(/\s+/g, '-')}.pdf`);
+  let exportedFloorPlan = false;
+  if (floorPlanImg) {
+    appendFloorPlanPage(doc, floorPlanImg, project, company, 'a4', true);
+    exportedFloorPlan = true;
+  }
+
+  appendTechnicalPages(doc, project, calc, company, topologyImg, true);
+  stampUnifiedPageNumbers(doc, 2);
+
+  doc.save(`Relatório Técnico - ${safeFileSlug(project.projectTitle)}.pdf`);
+  return { exportedFloorPlan };
+}
+
+export async function exportCommercialProposalPdf(
+  project: ProjectRecord,
+  calc: ProjectCalculations,
+  companyInput?: CompanyProfile
+): Promise<void> {
+  const company = companyInput || DEFAULT_COMPANY_PROFILE;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const [logoImg, ...itemImgs] = await Promise.all([
+    resolveImageForPdf(company.logoUrl),
+    ...project.commercial.items.map((it) => resolveImageForPdf(it.photoUrl)),
+  ]);
+
+  appendCommercialPages(doc, project, calc, company, logoImg, itemImgs, false);
+  stampUnifiedPageNumbers(doc, 1);
+
+  doc.save(`Proposta Comercial - ${safeFileSlug(project.projectTitle)}.pdf`);
+}
+
+export async function exportFloorPlanPdf(
+  svgEl: SVGSVGElement | null,
+  project: ProjectRecord,
+  format: 'a4' | 'a3' = 'a4',
+  companyInput?: CompanyProfile
+): Promise<boolean> {
+  const company = companyInput || DEFAULT_COMPANY_PROFILE;
+  const img = await svgElementToPngDataUrl(svgEl, format === 'a3' ? 2600 : 2200);
+  if (!img) return false;
+
+  const orientation: 'landscape' | 'portrait' = img.width >= img.height ? 'landscape' : 'portrait';
+  const doc = new jsPDF({ orientation, unit: 'mm', format });
+  appendFloorPlanPage(doc, img, project, company, format, false);
+
+  doc.save(`Planta Baixa - ${safeFileSlug(project.projectTitle)}.pdf`);
   return true;
+}
+
+export async function exportUnifiedPdf({
+  project,
+  calc,
+  company,
+  sections,
+  floorPlanSvgEl,
+  topologySvgEl,
+  hasFloorPlan,
+}: {
+  project: ProjectRecord;
+  calc: ProjectCalculations;
+  company: CompanyProfile;
+  sections: {
+    commercial: boolean;
+    floorPlan: boolean;
+    technical: boolean;
+  };
+  floorPlanSvgEl?: SVGSVGElement | null;
+  topologySvgEl?: SVGSVGElement | null;
+  hasFloorPlan: boolean;
+}): Promise<{ exportedFloorPlan: boolean }> {
+  const includeFloorPlan = (sections.floorPlan || sections.technical) && hasFloorPlan;
+  const includedLabels: string[] = [];
+  if (sections.commercial) includedLabels.push('Proposta Comercial');
+  if (includeFloorPlan) includedLabels.push('Planta Baixa & Locação');
+  if (sections.technical) includedLabels.push('Relatório Técnico');
+
+  if (includedLabels.length === 0) {
+    return { exportedFloorPlan: false };
+  }
+
+  const [logoImg, floorPlanImg, topologyImg, ...itemImgs] = await Promise.all([
+    resolveImageForPdf(company.logoUrl),
+    includeFloorPlan ? svgElementToPngDataUrl(floorPlanSvgEl || null, 2200) : Promise.resolve(null),
+    sections.technical ? svgElementToPngDataUrl(topologySvgEl || null, 1500) : Promise.resolve(null),
+    ...(sections.commercial
+      ? project.commercial.items.map((it) => resolveImageForPdf(it.photoUrl))
+      : []),
+  ]);
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const coverSubtitle = sections.technical
+    ? 'Proposta Comercial, Planta Baixa & Memorial Técnico'
+    : 'Proposta Comercial & Locação de Pontos CFTV';
+
+  renderStandardCoverPage(
+    doc,
+    project,
+    company,
+    calc,
+    coverSubtitle,
+    includedLabels,
+    logoImg,
+    sections.technical
+  );
+
+  if (sections.commercial) {
+    appendCommercialPages(doc, project, calc, company, logoImg, itemImgs, true);
+  }
+
+  let exportedFloorPlan = false;
+  if (includeFloorPlan && floorPlanImg) {
+    appendFloorPlanPage(doc, floorPlanImg, project, company, 'a4', true);
+    exportedFloorPlan = true;
+  }
+
+  if (sections.technical) {
+    appendTechnicalPages(doc, project, calc, company, topologyImg, true);
+  }
+
+  stampUnifiedPageNumbers(doc, 2);
+
+  const refSlug = (project.commercial.proposalRef || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  const prefix = refSlug ? `NDS-${refSlug}` : 'NDS-Projeto';
+  doc.save(`${prefix} - ${safeFileSlug(project.projectTitle)}.pdf`);
+
+  return { exportedFloorPlan };
 }

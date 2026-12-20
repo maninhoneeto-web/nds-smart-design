@@ -230,11 +230,13 @@ export function SmartPlanModule({
   onChangeFloorPlan,
   onSyncProjectFromPlan,
   onChangeSlackPercent,
+  onOpenPdfCenter,
 }: {
   project: ProjectRecord;
   onChangeFloorPlan: (next: FloorPlanState) => void;
   onSyncProjectFromPlan: () => void;
   onChangeSlackPercent?: (slackPercent: number) => void;
+  onOpenPdfCenter?: () => void;
 }) {
   const fp = project.floorPlan;
   const mPerPx = fp.scaleMetersPerPx && fp.scaleMetersPerPx > 0 ? fp.scaleMetersPerPx : 0.04;
@@ -1381,10 +1383,16 @@ export function SmartPlanModule({
             <FileDown className="w-3.5 h-3.5" />
             PDF A4
           </button>
-          <button className={`${btnPrimaryCls} px-2.5 py-1.5 text-xs`} onClick={() => handleExport('a3')}>
+          <button className={`${btnSecondaryCls} px-2.5 py-1.5 text-xs`} onClick={() => handleExport('a3')}>
             <FileDown className="w-3.5 h-3.5" />
             PDF A3
           </button>
+          {onOpenPdfCenter ? (
+            <button className={`${btnPrimaryCls} px-2.5 py-1.5 text-xs`} onClick={onOpenPdfCenter}>
+              <FileDown className="w-3.5 h-3.5" />
+              Exportar PDF
+            </button>
+          ) : null}
         </div>
       </div>
 

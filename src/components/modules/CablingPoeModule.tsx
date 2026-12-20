@@ -46,6 +46,73 @@ export function CablingPoeModule({
         subtitle="Referência normativa de 90 m para enlace permanente e 100 m para canal Ethernet completo (TIA-568 / NBR 14565)."
       />
 
+      {/* Destaque rápido: Quantidade de Caixas de Cabo 305 m */}
+      <div
+        className={`mb-5 rounded-lg border px-4 py-3.5 flex flex-wrap items-center justify-between gap-4 transition-colors ${
+          cabling.cablingMode === 'manual'
+            ? 'bg-orange-50/80 border-orange-300'
+            : 'bg-sky-50/70 border-sky-200'
+        }`}
+      >
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-display text-sm font-bold text-[#0B1B34]">
+              Caixas de Cabo 305 m
+            </h3>
+            <span
+              className={`text-[10px] font-semibold px-2 py-0.5 rounded uppercase tracking-wide ${
+                cabling.cablingMode === 'manual'
+                  ? 'bg-[#EA580C] text-white'
+                  : 'bg-[#0284C7] text-white'
+              }`}
+            >
+              {cabling.cablingMode === 'manual' ? 'Manual' : 'Automático'}
+            </span>
+          </div>
+          <p className="text-xs text-slate-600 mt-0.5">
+            Digite a quantidade desejada para ajustar direto na Lista de Materiais, no Comercial NDS e nos PDFs.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <label className="flex items-center gap-2 text-xs font-semibold text-[#0B1B34]">
+            <span>Qtd. caixas:</span>
+            <input
+              type="number"
+              min={0}
+              aria-label="Quantidade de caixas de cabo 305 m"
+              className={`${inputCls} w-24 font-mono tabular-nums font-bold text-center bg-white`}
+              value={
+                cabling.cablingMode === 'manual'
+                  ? (cabling.manualBoxes305m ?? calc.cabling.boxes305m)
+                  : calc.cabling.boxes305m
+              }
+              onChange={(e) => {
+                const boxes = Math.max(0, Math.round(Number(e.target.value) || 0));
+                onChangeCabling({
+                  cablingMode: 'manual',
+                  manualBoxes305m: boxes,
+                  manualTotalMeters: cabling.manualTotalMeters ?? calc.cabling.totalWithSlackRoundedM,
+                  manualTotalPoints: cabling.manualTotalPoints ?? calc.cabling.totalPoints,
+                });
+              }}
+            />
+          </label>
+          <span className="text-xs font-mono tabular-nums text-slate-600">
+            ({formatIntBR(calc.cabling.totalWithSlackRoundedM)} m)
+          </span>
+          {cabling.cablingMode === 'manual' ? (
+            <button
+              type="button"
+              onClick={() => onChangeCabling({ cablingMode: 'auto' })}
+              className="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            >
+              Voltar p/ Automático
+            </button>
+          ) : null}
+        </div>
+      </div>
+
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <KpiCard
           label="Total de Pontos"
@@ -81,17 +148,107 @@ export function CablingPoeModule({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
         {/* Cabling Card */}
         <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <h3 className="font-display text-base font-bold text-[#0B1B34]">Parâmetros de Cabeamento</h3>
-            <span className="text-xs text-slate-500">
-              Fonte:{' '}
-              {calc.cabling.distanceSource === 'smart_plan'
-                ? 'Planta Smart Plan'
-                : calc.cabling.distanceSource === 'custom'
-                ? 'Distâncias individuais'
-                : 'Distância média'}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="font-display text-base font-bold text-[#0B1B34]">Parâmetros de Cabeamento</h3>
+              <span className="text-[11px] text-slate-500">
+                Fonte:{' '}
+                {calc.cabling.distanceSource === 'manual'
+                  ? 'Quantidade Manual'
+                  : calc.cabling.distanceSource === 'smart_plan'
+                  ? 'Planta Smart Plan'
+                  : calc.cabling.distanceSource === 'custom'
+                  ? 'Distâncias individuais'
+                  : 'Distância média'}
+              </span>
+            </div>
+            <div className="inline-flex rounded-md border border-slate-200 bg-slate-50 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => onChangeCabling({ cablingMode: 'auto' })}
+                className={`px-3 py-1 rounded font-medium transition-colors cursor-pointer ${
+                  cabling.cablingMode !== 'manual'
+                    ? 'bg-[#0B1B34] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-[#0B1B34]'
+                }`}
+              >
+                Automático
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeCabling({
+                    cablingMode: 'manual',
+                    manualBoxes305m: cabling.manualBoxes305m ?? calc.cabling.boxes305m,
+                    manualTotalMeters: cabling.manualTotalMeters ?? calc.cabling.totalWithSlackRoundedM,
+                    manualTotalPoints: cabling.manualTotalPoints ?? calc.cabling.totalPoints,
+                  })
+                }
+                className={`px-3 py-1 rounded font-medium transition-colors cursor-pointer ${
+                  cabling.cablingMode === 'manual'
+                    ? 'bg-[#EA580C] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-[#0B1B34]'
+                }`}
+              >
+                Manual
+              </button>
+            </div>
           </div>
+
+          {cabling.cablingMode === 'manual' ? (
+            <div className="rounded-lg bg-orange-50/70 border border-orange-200 p-4 space-y-3">
+              <div className="text-xs font-semibold text-orange-950">
+                Modo Manual ativo — os valores abaixo serão refletidos exatamente na Lista de Materiais, Comercial NDS e PDFs.
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Field label="Caixas de Cabo 305 m">
+                  <input
+                    type="number"
+                    min={0}
+                    className={`${inputCls} font-mono tabular-nums bg-white`}
+                    value={cabling.manualBoxes305m ?? calc.cabling.boxes305m}
+                    onChange={(e) => {
+                      const boxes = Math.max(0, Math.round(Number(e.target.value) || 0));
+                      onChangeCabling({
+                        cablingMode: 'manual',
+                        manualBoxes305m: boxes,
+                      });
+                    }}
+                  />
+                </Field>
+                <Field label="Metragem Total (m)">
+                  <input
+                    type="number"
+                    min={0}
+                    className={`${inputCls} font-mono tabular-nums bg-white`}
+                    value={cabling.manualTotalMeters ?? calc.cabling.totalWithSlackRoundedM}
+                    onChange={(e) => {
+                      const meters = Math.max(0, Math.round(Number(e.target.value) || 0));
+                      onChangeCabling({
+                        cablingMode: 'manual',
+                        manualTotalMeters: meters,
+                      });
+                    }}
+                  />
+                </Field>
+                <Field label="Total de Pontos (opc.)">
+                  <input
+                    type="number"
+                    min={0}
+                    className={`${inputCls} font-mono tabular-nums bg-white`}
+                    value={cabling.manualTotalPoints ?? calc.cabling.totalPoints}
+                    onChange={(e) => {
+                      const pts = Math.max(0, Math.round(Number(e.target.value) || 0));
+                      onChangeCabling({
+                        cablingMode: 'manual',
+                        manualTotalPoints: pts > 0 ? pts : undefined,
+                      });
+                    }}
+                  />
+                </Field>
+              </div>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-2 gap-3.5">
             <Field label="Categoria do Cabo">
@@ -191,7 +348,7 @@ export function CablingPoeModule({
                   className={inputCls}
                   value={cabling.switchLocations}
                   onChange={(e) => onChangeCabling({ switchLocations: e.target.value })}
-                  placeholder="Ex.: Rack Térreo / Sala TI / Galpão"
+                  placeholder="Ex.: Rack Principal — Sala Técnica"
                 />
               </Field>
             </div>
@@ -343,7 +500,11 @@ export function CablingPoeModule({
 
       {/* Derived cabling materials */}
       <div className="bg-white border border-slate-200 rounded-lg p-5">
-        <h3 className="font-display text-sm font-bold text-[#0B1B34] mb-3">Quantitativo Automático de Cabeamento</h3>
+        <h3 className="font-display text-sm font-bold text-[#0B1B34] mb-3">
+          {cabling.cablingMode === 'manual'
+            ? 'Quantitativo Manual de Cabeamento'
+            : 'Quantitativo Automático de Cabeamento'}
+        </h3>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-sm">
           {[
             ['Enlace Permanente', `${formatNumberBR(calc.cabling.totalPermanentCableM, 1)} m`],

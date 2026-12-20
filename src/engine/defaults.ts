@@ -139,9 +139,10 @@ export function createNewProject(ownerId = 'local'): ProjectRecord {
       nvrIncomingMbps: 320,
       nvrBays: 4,
       diskCapacityTB: 8,
-      raidLevel: 'RAID 5',
-      storageMarginPercent: 15,
+      raidLevel: 'Sem RAID',
+      storageMarginPercent: 5,
       filesystemOverheadPercent: 8,
+      storageMode: 'auto',
     },
     floorPlan: createEmptyFloorPlan(),
     commercial: {

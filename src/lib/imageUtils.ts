@@ -46,9 +46,14 @@ export async function compressImageFileToDataUrl(
   });
 }
 
+export interface ResolvedPdfImage {
+  dataUrl: string;
+  format: 'JPEG' | 'PNG';
+}
+
 export async function resolveImageForPdf(
   url?: string
-): Promise<{ dataUrl: string; format: 'JPEG' | 'PNG' } | null> {
+): Promise<ResolvedPdfImage | null> {
   const clean = (url || '').trim();
   if (!clean) return null;
 

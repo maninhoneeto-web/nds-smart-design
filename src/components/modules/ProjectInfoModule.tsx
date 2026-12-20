@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Copy, Download, Plus, RefreshCw, Upload } from 'lucide-react';
+import { Building2, Copy, Download, Plus, RefreshCw, Upload, User } from 'lucide-react';
 import { formatDateBR } from '../../lib/formatters';
 import type {
   ClientRecord,
+  CompanyProfile,
   InstallationType,
   ProjectRecord,
   ProjectStatus,
 } from '../../types/project';
+import { CompanyProfileForm } from '../shared/CompanyProfileForm';
 import {
   btnSecondaryCls,
   Field,
@@ -29,6 +31,8 @@ const STATUSES: ProjectStatus[] = ['Rascunho', 'Em Análise', 'Aprovado', 'Propo
 export function ProjectInfoModule({
   project,
   clients,
+  companyProfile,
+  onChangeCompanyProfile,
   onChange,
   onSyncClient,
   onNewProject,
@@ -38,6 +42,8 @@ export function ProjectInfoModule({
 }: {
   project: ProjectRecord;
   clients: ClientRecord[];
+  companyProfile: CompanyProfile;
+  onChangeCompanyProfile: (next: CompanyProfile) => void;
   onChange: (patch: Partial<ProjectRecord>) => void;
   onSyncClient: () => void;
   onNewProject: () => void;
@@ -45,6 +51,7 @@ export function ProjectInfoModule({
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
 }) {
+  const [subTab, setSubTab] = useState<'client' | 'company'>('client');
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const [dateInput, setDateInput] = useState(() => {
     const br = formatDateBR(project.projectDate);
@@ -136,6 +143,49 @@ export function ProjectInfoModule({
         }
       />
 
+      {/* Sub-tabs: Cliente & Projeto | Minha Empresa & Logo */}
+      <div className="mb-4 inline-flex flex-wrap gap-1.5 rounded-xl bg-white border border-slate-200 p-1.5">
+        <button
+          type="button"
+          onClick={() => setSubTab('client')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer ${
+            subTab === 'client'
+              ? 'bg-[#EA580C] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B1B34]'
+          }`}
+        >
+          <User className="w-3.5 h-3.5" />
+          Cliente &amp; Projeto
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('company')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer ${
+            subTab === 'company'
+              ? 'bg-[#EA580C] text-white shadow-xs'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B1B34]'
+          }`}
+        >
+          <Building2 className="w-3.5 h-3.5" />
+          Minha Empresa &amp; Logo
+        </button>
+      </div>
+
+      {subTab === 'company' ? (
+        <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+          <div className="border-b border-slate-100 pb-3">
+            <h3 className="font-display text-base font-bold text-[#0B1B34]">Identidade da Sua Empresa</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Estes dados são salvos globalmente no navegador e aplicados automaticamente na aba <strong>Comercial NDS</strong>, na prévia e nos PDFs de proposta.
+            </p>
+          </div>
+          <CompanyProfileForm
+            profile={companyProfile}
+            onChange={onChangeCompanyProfile}
+            defaultTechnicalLead={project.technicalLead}
+          />
+        </div>
+      ) : (
       <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-6">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           <div className="lg:col-span-2">
@@ -269,6 +319,7 @@ export function ProjectInfoModule({
           />
         </Field>
       </div>
+      )}
     </div>
   );
 }

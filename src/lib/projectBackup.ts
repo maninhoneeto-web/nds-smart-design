@@ -1,3 +1,4 @@
+import { sanitizeBitrateMbps } from '../engine/calculations';
 import { makeId } from '../engine/defaults';
 import type { CompanyProfile, ProjectRecord } from '../types/project';
 import { loadCompanyProfile, saveCompanyProfile } from './companyStore';
@@ -48,7 +49,7 @@ export async function exportFullProjectBundle(project: ProjectRecord): Promise<s
 export async function importFullProjectBundle(
   file: File,
   ownerId: string | null
-): Promise<{ project: ProjectRecord; hasBackground: boolean }> {
+): Promise<{ project: ProjectRecord; hasBackground: boolean; bitrateFixedCount: number }> {
   const text = await file.text();
   let parsed: unknown;
   try {
@@ -67,12 +68,28 @@ export async function importFullProjectBundle(
     throw new Error('Backup incompleto: faltam seções obrigatórias do projeto.');
   }
 
+  let bitrateFixedCount = 0;
+  const fixedGroups = raw.cameraGroups.map((g) => {
+    const clean = sanitizeBitrateMbps(g.bitrateMbps);
+    if (clean !== g.bitrateMbps) bitrateFixedCount++;
+    return { ...g, bitrateMbps: clean };
+  });
+
+  const fixedNodes = (raw.floorPlan.nodes || []).map((n) => {
+    if (n.type !== 'camera' || n.bitrateMbps === undefined) return n;
+    const clean = sanitizeBitrateMbps(n.bitrateMbps);
+    if (clean !== n.bitrateMbps) bitrateFixedCount++;
+    return { ...n, bitrateMbps: clean };
+  });
+
   const nowIso = new Date().toISOString();
   const newId = makeId('prj');
   const importedProject: ProjectRecord = {
     ...raw,
     id: newId,
     ownerId: ownerId || 'local',
+    cameraGroups: fixedGroups,
+    floorPlan: { ...raw.floorPlan, nodes: fixedNodes },
     createdAt: undefined,
     updatedAt: undefined,
     createdAtIso: nowIso,
@@ -89,5 +106,5 @@ export async function importFullProjectBundle(
     saveCompanyProfile({ ...loadCompanyProfile(), ...obj.companyProfile });
   }
 
-  return { project: importedProject, hasBackground };
+  return { project: importedProject, hasBackground, bitrateFixedCount };
 }

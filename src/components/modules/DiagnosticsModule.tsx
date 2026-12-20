@@ -1,9 +1,18 @@
 import { useState } from 'react';
+import { FileDown } from 'lucide-react';
 import type { ProjectCalculations } from '../../engine/calculations';
 import type { DiagnosticSeverity } from '../../types/project';
-import { SectionHeader, StatusIndicator } from '../shared/UiPrimitives';
+import { btnPrimaryCls, btnSecondaryCls, SectionHeader, StatusIndicator } from '../shared/UiPrimitives';
 
-export function DiagnosticsModule({ calc }: { calc: ProjectCalculations }) {
+export function DiagnosticsModule({
+  calc,
+  onOpenPdfCenter,
+  onExportTechnicalWithPlan,
+}: {
+  calc: ProjectCalculations;
+  onOpenPdfCenter?: () => void;
+  onExportTechnicalWithPlan?: () => void;
+}) {
   const [filter, setFilter] = useState<'all' | DiagnosticSeverity>('all');
 
   const items = calc.diagnostics.filter((d) => filter === 'all' || d.severity === filter);
@@ -21,23 +30,37 @@ export function DiagnosticsModule({ calc }: { calc: ProjectCalculations }) {
         title="Diagnóstico Inteligente & Fórmulas Auditáveis"
         subtitle="Análise automática de gargalos, limites normativos, riscos de PoE/armazenamento e premissas de cálculo."
         action={
-          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
-            {[
-              { id: 'all', label: `Todos (${calc.diagnostics.length})` },
-              { id: 'critical', label: `Críticos (${counts.critical})` },
-              { id: 'warning', label: `Atenção (${counts.warning})` },
-              { id: 'info', label: `Info (${counts.info})` },
-            ].map((t) => (
-              <button
-                key={t.id}
-                onClick={() => setFilter(t.id as 'all' | DiagnosticSeverity)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  filter === t.id ? 'bg-white text-[#0B1B34] shadow-xs' : 'text-slate-600 hover:text-[#0B1B34]'
-                }`}
-              >
-                {t.label}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+              {[
+                { id: 'all', label: `Todos (${calc.diagnostics.length})` },
+                { id: 'critical', label: `Críticos (${counts.critical})` },
+                { id: 'warning', label: `Atenção (${counts.warning})` },
+                { id: 'info', label: `Info (${counts.info})` },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => setFilter(t.id as 'all' | DiagnosticSeverity)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    filter === t.id ? 'bg-white text-[#0B1B34] shadow-xs' : 'text-slate-600 hover:text-[#0B1B34]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            {onExportTechnicalWithPlan ? (
+              <button className={btnSecondaryCls} onClick={onExportTechnicalWithPlan}>
+                <FileDown className="w-4 h-4 text-[#0284C7]" />
+                Diagnóstico + Planta PDF
               </button>
-            ))}
+            ) : null}
+            {onOpenPdfCenter ? (
+              <button className={btnPrimaryCls} onClick={onOpenPdfCenter}>
+                <FileDown className="w-4 h-4" />
+                Exportar PDF
+              </button>
+            ) : null}
           </div>
         }
       />

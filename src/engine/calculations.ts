@@ -126,7 +126,7 @@ export interface ProjectCalculations {
   };
   cabling: {
     totalPoints: number;
-    distanceSource: 'smart_plan' | 'custom' | 'average';
+    distanceSource: 'smart_plan' | 'custom' | 'average' | 'manual';
     pointDistancesM: number[];
     averageEffectiveDistanceM: number;
     maxDistanceM: number;
@@ -185,6 +185,9 @@ export interface ProjectCalculations {
     rawRetentionTB: number;
     requiredNetStorageTB: number;
     recommendedDiskCount: number;
+    autoRecommendedDiskCount: number;
+    isManualDisks: boolean;
+    diskCountCappedToBays: boolean;
     usableCapacityTB: number;
     installedDiskBays: number;
     nvrTotalChannels: number;
@@ -226,6 +229,16 @@ export function computeSaleUnitPrice(
   return Math.max(0, Number(unitCost) || 0) * (1 + marginPct / 100);
 }
 
+export function sanitizeBitrateMbps(raw: number | undefined | null): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  // Guard against accidental * 128 (1024/8) conversion turning 4 Mbps -> 512 Mbps, 3 -> 384, 6 -> 768, 8 -> 1024
+  if (n >= 128 && n <= 4096 && Math.abs(n % 128) < 0.001) {
+    return Number((n / 128).toFixed(2));
+  }
+  return n;
+}
+
 export function calculateProject(project: ProjectRecord): ProjectCalculations {
   const { cameraGroups, cabling, switches, network, storage, floorPlan, commercial } = project;
   const cableLossFactor = Math.min(Math.max(network.cableLossPercent, 0), 40) / 100;
@@ -249,7 +262,8 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
     const pdW = Math.max(0, group.powerWatts || 0);
     const psePerCamW = isPoE ? pdW / Math.max(0.5, 1 - cableLossFactor) : 0;
     const std = getRequiredPoEStandard(pdW);
-    const trafficMbps = qty * Math.max(0, group.bitrateMbps || 0);
+    const safeBitrateMbps = sanitizeBitrateMbps(group.bitrateMbps);
+    const trafficMbps = qty * Math.max(0, safeBitrateMbps);
 
     totalCameras += qty;
     rawVideoTrafficMbps += trafficMbps;
@@ -279,15 +293,20 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
   const highestStd = getRequiredPoEStandard(highestSingleCameraPdW);
 
   // 2. Structured Cabling
+  const isManualCabling = cabling.cablingMode === 'manual';
   const extraPoints = Math.max(0, Math.round(cabling.extraNetworkPoints || 0));
-  const totalPoints = totalCameras + extraPoints;
+  const autoTotalPoints = totalCameras + extraPoints;
+  const totalPoints =
+    isManualCabling && cabling.manualTotalPoints !== undefined && cabling.manualTotalPoints > 0
+      ? Math.round(cabling.manualTotalPoints)
+      : autoTotalPoints;
   const smartPlanCopperCables = floorPlan.cables.filter((c) => c.category !== 'Fibra Óptica');
 
-  let distanceSource: 'smart_plan' | 'custom' | 'average' = 'average';
+  let distanceSource: 'smart_plan' | 'custom' | 'average' | 'manual' = 'average';
   let pointDistancesM: number[] = [];
 
   if (cabling.useSmartPlanDistances && smartPlanCopperCables.length > 0 && floorPlan.scaleMetersPerPx) {
-    distanceSource = 'smart_plan';
+    distanceSource = isManualCabling ? 'manual' : 'smart_plan';
     const mapped = smartPlanCopperCables.map((c) => c.estimatedLengthM);
     // Fill remaining unmapped points with average distance so total stays honest
     while (mapped.length < totalPoints) {
@@ -295,26 +314,36 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
     }
     pointDistancesM = mapped;
   } else if (cabling.customDistancesM && cabling.customDistancesM.length > 0) {
-    distanceSource = 'custom';
+    distanceSource = isManualCabling ? 'manual' : 'custom';
     pointDistancesM = Array.from({ length: totalPoints }, (_, idx) =>
       cabling.customDistancesM[idx] !== undefined
         ? Math.max(1, cabling.customDistancesM[idx])
         : Math.max(1, cabling.averageDistanceM || 35)
     );
   } else {
-    distanceSource = 'average';
+    distanceSource = isManualCabling ? 'manual' : 'average';
     pointDistancesM = Array.from({ length: totalPoints }, () => Math.max(1, cabling.averageDistanceM || 35));
   }
 
   const totalSmartPlanCablesM = floorPlan.cables.reduce((acc, c) => acc + c.estimatedLengthM, 0);
-  const totalPermanentCableM = pointDistancesM.reduce((acc, d) => acc + d, 0);
+  const autoPermanentCableM = pointDistancesM.reduce((acc, d) => acc + d, 0);
   const maxDistanceM = pointDistancesM.length > 0 ? Math.max(...pointDistancesM) : 0;
-  const averageEffectiveDistanceM = totalPoints > 0 ? totalPermanentCableM / totalPoints : 0;
   const termPerLinkM = Math.max(0, cabling.terminationAllowanceM || 0) * 2;
   const slackFactor = 1 + Math.max(0, cabling.slackPercent || 0) / 100;
-  const totalWithSlackM = (totalPermanentCableM + totalPoints * termPerLinkM) * slackFactor;
-  const totalWithSlackRoundedM = roundUpCableMeters(totalWithSlackM);
-  const boxes305m = totalWithSlackRoundedM > 0 ? Math.ceil(totalWithSlackRoundedM / 305) : 0;
+  const autoTotalWithSlackM = (autoPermanentCableM + totalPoints * termPerLinkM) * slackFactor;
+  const autoTotalWithSlackRoundedM = roundUpCableMeters(autoTotalWithSlackM);
+  const autoBoxes305m = autoTotalWithSlackRoundedM > 0 ? Math.ceil(autoTotalWithSlackRoundedM / 305) : 0;
+
+  const boxes305m = isManualCabling
+    ? Math.max(0, Math.round(cabling.manualBoxes305m ?? autoBoxes305m))
+    : autoBoxes305m;
+  const totalWithSlackRoundedM = isManualCabling
+    ? Math.max(0, Math.round(cabling.manualTotalMeters ?? (boxes305m > 0 ? boxes305m * 305 : autoTotalWithSlackRoundedM)))
+    : autoTotalWithSlackRoundedM;
+  const totalWithSlackM = isManualCabling ? totalWithSlackRoundedM : autoTotalWithSlackM;
+  const totalPermanentCableM = isManualCabling ? totalWithSlackRoundedM : autoPermanentCableM;
+  const averageEffectiveDistanceM = totalPoints > 0 ? totalPermanentCableM / totalPoints : 0;
+
   const rj45Connectors = totalPoints > 0 ? Math.ceil(totalPoints * 2 * 1.05) : 0;
   const keystoneJacks = totalPoints;
   const patchPanels24p = totalPoints > 0 ? Math.ceil(totalPoints / 24) : 0;
@@ -458,25 +487,32 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
   const storageMarginFactor = 1 + Math.max(0, storage.storageMarginPercent || 0) / 100;
   const fsOverheadDivisor = Math.max(0.5, 1 - Math.max(0, storage.filesystemOverheadPercent || 0) / 100);
   const requiredNetStorageTB = (rawRetentionTB * storageMarginFactor) / fsOverheadDivisor;
-  const recommendedDiskCount = computeRecommendedDiskCount(
+  const isManualDisks = storage.storageMode === 'manual';
+  const nvrCount = Math.max(1, Math.round(storage.nvrCount || 1));
+  const installedDiskBays = nvrCount * Math.max(1, storage.nvrBays || 1);
+  const autoRecommendedDiskCount = computeRecommendedDiskCount(
     requiredNetStorageTB,
     Math.max(1, storage.diskCapacityTB || 4),
     storage.raidLevel
   );
+  const diskCountCappedToBays = !isManualDisks && autoRecommendedDiskCount > installedDiskBays;
+  const recommendedDiskCount = isManualDisks
+    ? Math.max(0, Math.round(storage.manualDiskCount ?? Math.min(autoRecommendedDiskCount, installedDiskBays)))
+    : Math.min(autoRecommendedDiskCount, installedDiskBays);
   const usableCapacityTB = computeRaidUsableTB(
     storage.raidLevel,
     recommendedDiskCount,
     Math.max(1, storage.diskCapacityTB || 4)
   );
-  const nvrCount = Math.max(1, Math.round(storage.nvrCount || 1));
-  const installedDiskBays = nvrCount * Math.max(1, storage.nvrBays || 1);
   const nvrTotalChannels = nvrCount * Math.max(1, storage.nvrChannels || 1);
   const nvrTotalIncomingMbps = nvrCount * Math.max(1, storage.nvrIncomingMbps || 1);
   const nvrBandwidthUtilizationPct =
     nvrTotalIncomingMbps > 0 ? (totalEstimatedTrafficMbps / nvrTotalIncomingMbps) * 100 : 999;
   const nvrChannelsOk = totalCameras <= nvrTotalChannels;
   const nvrBandwidthOk = totalEstimatedTrafficMbps <= nvrTotalIncomingMbps;
-  const nvrBaysOk = recommendedDiskCount <= installedDiskBays;
+  const nvrBaysOk = isManualDisks
+    ? recommendedDiskCount <= installedDiskBays
+    : autoRecommendedDiskCount <= installedDiskBays;
   const retentionEstimateWithRecommendedDisksDays =
     dailyStorageTB > 0
       ? (usableCapacityTB * fsOverheadDivisor) / (dailyStorageTB * storageMarginFactor)
@@ -811,7 +847,7 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
         description: `Câmera IP ${g.cameraType} ${resLabel}${brandModel ? ` — ${brandModel}` : ` (${g.name})`}`,
         unit: 'un',
         quantity: g.quantity,
-        specNote: `${g.codec} · ${g.fps} FPS · ${formatNumberBR(g.bitrateMbps, 1)} Mbps · ${formatNumberBR(g.powerWatts, 1)} W (${g.powerMethod})`,
+        specNote: `${g.codec} · ${g.fps} FPS · ${formatNumberBR(sanitizeBitrateMbps(g.bitrateMbps), 1)} Mbps · ${formatNumberBR(g.powerWatts, 1)} W (${g.powerMethod})`,
       });
     }
   });
@@ -843,14 +879,18 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       quantity: nvrCount,
       specNote: `Retenção alvo: ${storage.retentionDays} dias (est. ~${formatNumberBR(retentionEstimateWithRecommendedDisksDays, 0)} dias) · ${storage.recordingMode} · ${storage.raidLevel}`,
     });
-    materials.push({
-      id: `mat-${matIdx++}`,
-      category: 'Equipamento',
-      description: `HD Surveillance / Enterprise ${storage.diskCapacityTB} TB${nvrCount > 1 ? ' (total entre NVRs)' : ''}`,
-      unit: 'un',
-      quantity: recommendedDiskCount,
-      specNote: `${formatDiskAllocation(recommendedDiskCount, storage.diskCapacityTB, nvrCount)} · Útil ${storage.raidLevel}: ${formatNumberBR(usableCapacityTB, 1)} TB`,
-    });
+    if (recommendedDiskCount > 0) {
+      materials.push({
+        id: `mat-${matIdx++}`,
+        category: 'Equipamento',
+        description: `HD Surveillance ${storage.diskCapacityTB} TB`,
+        unit: 'un',
+        quantity: recommendedDiskCount,
+        specNote: isManualDisks
+          ? `Modo manual · ~${formatNumberBR(retentionEstimateWithRecommendedDisksDays, 0)} dias estimados`
+          : `${formatDiskAllocation(recommendedDiskCount, storage.diskCapacityTB, nvrCount)} · Útil ${storage.raidLevel}: ${formatNumberBR(usableCapacityTB, 1)} TB`,
+      });
+    }
   }
   if (individualPowerCameras > 0) {
     materials.push({
@@ -869,7 +909,9 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       description: `Cabo de Rede ${cabling.category} ${cabling.shielding} (${cabling.environment}) — Caixa 305 m`,
       unit: 'cx',
       quantity: boxes305m,
-      specNote: `Total estimado c/ sobras: ${formatIntBR(totalWithSlackRoundedM)} m`,
+      specNote: isManualCabling
+        ? `Modo manual · Total informado: ${formatIntBR(totalWithSlackRoundedM)} m`
+        : `Total estimado c/ sobras: ${formatIntBR(totalWithSlackRoundedM)} m`,
     });
   }
   if (rj45Connectors > 0) {
@@ -952,10 +994,14 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
     },
     {
       module: 'Cabeamento',
-      label: 'Metragem Total com Sobras',
-      formula: `(${formatNumberBR(totalPermanentCableM, 1)} m + ${totalPoints} × ${formatNumberBR(termPerLinkM, 1)} m) × (1 + ${formatNumberBR(cabling.slackPercent, 0)}%)`,
-      result: `${formatIntBR(totalWithSlackRoundedM)} m (${boxes305m} cx)`,
-      assumption: `Arredondado p/ cima em metros inteiros · limite permanente 90 m · canal 100 m · fonte: ${distanceSource === 'smart_plan' ? 'Planta Smart Plan' : distanceSource === 'custom' ? 'Distâncias individuais' : 'Média informada'}.`,
+      label: isManualCabling ? 'Metragem Total (Modo Manual)' : 'Metragem Total com Sobras',
+      formula: isManualCabling
+        ? `Informado manualmente: ${formatIntBR(boxes305m)} cx × 305 m / ${formatIntBR(totalWithSlackRoundedM)} m (${formatIntBR(totalPoints)} pts)`
+        : `(${formatNumberBR(totalPermanentCableM, 1)} m + ${totalPoints} × ${formatNumberBR(termPerLinkM, 1)} m) × (1 + ${formatNumberBR(cabling.slackPercent, 0)}%)`,
+      result: `${formatIntBR(totalWithSlackRoundedM)} m (${formatIntBR(boxes305m)} cx)`,
+      assumption: isManualCabling
+        ? 'Quantidades manuais sobrescrevem o cálculo automático e refletem na Lista de Materiais, Comercial NDS e PDFs.'
+        : `Arredondado p/ cima em metros inteiros · limite permanente 90 m · canal 100 m · fonte: ${distanceSource === 'smart_plan' ? 'Planta Smart Plan' : distanceSource === 'custom' ? 'Distâncias individuais' : 'Média informada'}.`,
     },
     {
       module: 'Rede',
@@ -1058,6 +1104,9 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
       rawRetentionTB,
       requiredNetStorageTB,
       recommendedDiskCount,
+      autoRecommendedDiskCount,
+      isManualDisks,
+      diskCountCappedToBays,
       usableCapacityTB,
       installedDiskBays,
       nvrTotalChannels,

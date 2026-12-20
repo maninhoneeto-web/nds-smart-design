@@ -9,7 +9,7 @@ export type InstallationType =
 
 export type CameraResolution = '2 MP' | '4 MP' | '5 MP' | '8 MP' | 'Personalizada';
 export type VideoCodec = 'H.264' | 'H.265' | 'H.265+' | 'Outro';
-export type CameraType = 'Bullet' | 'Dome' | 'Turret' | 'PTZ' | 'Panorâmica';
+export type CameraType = 'Bullet' | 'Dome' | 'PTZ' | 'LPR' | 'Turret' | 'Panorâmica';
 export type PowerMethod = 'PoE' | 'PoE+' | 'Fonte Individual';
 export type PoEStandard = 'IEEE 802.3af' | 'IEEE 802.3at' | 'IEEE 802.3bt (Tipo 3)' | 'IEEE 802.3bt (Tipo 4)';
 
@@ -55,6 +55,10 @@ export interface CablingConfig {
   terminationAllowanceM: number;
   verticalDropM: number;
   useSmartPlanDistances: boolean;
+  cablingMode?: 'auto' | 'manual';
+  manualBoxes305m?: number;
+  manualTotalMeters?: number;
+  manualTotalPoints?: number;
 }
 
 export interface SwitchSpec {
@@ -103,6 +107,8 @@ export interface StorageConfig {
   raidLevel: RaidLevel;
   storageMarginPercent: number;
   filesystemOverheadPercent: number;
+  storageMode?: 'auto' | 'manual';
+  manualDiskCount?: number;
 }
 
 export type FloorRoomType =
@@ -195,11 +201,15 @@ export interface FloorPlanState {
 export interface CompanyProfile {
   logoUrl: string;
   legalName: string;
+  brandSubtitle?: string;
+  tradeName?: string;
+  email?: string;
   cnpj: string;
   address: string;
   phone: string;
   website: string;
   technicalLead: string;
+  tagline?: string;
   footerPhrase: string;
 }
 

@@ -298,7 +298,12 @@ export function SwitchesNetworkModule({
                   </div>
                   <div className="lg:col-span-3">
                     <Field label="Local / Rack">
-                      <input className={inputCls} value={s.location} onChange={(e) => updateSwitch(s.id, { location: e.target.value })} />
+                      <input
+                        className={inputCls}
+                        value={s.location}
+                        placeholder="Rack Principal — Sala Técnica"
+                        onChange={(e) => updateSwitch(s.id, { location: e.target.value })}
+                      />
                     </Field>
                   </div>
                 </div>

@@ -4,12 +4,16 @@ const COMPANY_STORAGE_KEY = 'nds_sd_company_profile_v1';
 
 export const DEFAULT_COMPANY_PROFILE: CompanyProfile = {
   logoUrl: '',
-  legalName: 'NDS CFTV Digital',
+  tradeName: 'NDS CFTV',
+  brandSubtitle: 'DIGITAL',
+  legalName: '',
+  email: '',
   cnpj: '',
   address: '',
   phone: '(61) 99830-8655',
   website: 'www.ndscftvdigital.com.br',
   technicalLead: '',
+  tagline: 'Soluções de monitoramento de alta performance',
   footerPhrase: 'Inteligência que dimensiona. Engenharia que protege.',
 };
 

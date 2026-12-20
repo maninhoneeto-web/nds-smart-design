@@ -29,7 +29,14 @@ import {
 } from './engine/defaults';
 import { auth, googleProvider, testConnection } from './lib/firebase';
 import { loadCompanyProfile, saveCompanyProfile } from './lib/companyStore';
-import { exportCommercialProposalPdf, exportTechnicalReportPdf } from './lib/pdfExport';
+import { loadFloorPlanBackground } from './lib/floorPlanBgStore';
+import { hasFloorPlanContent } from './lib/floorPlanUtils';
+import {
+  exportCommercialProposalPdf,
+  exportFloorPlanPdf,
+  exportTechnicalReportPdf,
+  exportUnifiedPdf,
+} from './lib/pdfExport';
 import { exportFullProjectBundle, importFullProjectBundle } from './lib/projectBackup';
 import {
   listClients,
@@ -58,6 +65,8 @@ import type {
   ProposalRecord,
 } from './types/project';
 import { AppErrorBoundary, btnPrimaryCls, btnSecondaryCls } from './components/shared/UiPrimitives';
+import { FloorPlanExportSvg } from './components/shared/FloorPlanExportSvg';
+import { PdfExportModal, type PdfSectionsSelection } from './components/shared/PdfExportModal';
 import { OverviewModule } from './components/modules/OverviewModule';
 import { ProjectInfoModule } from './components/modules/ProjectInfoModule';
 import { CamerasModule } from './components/modules/CamerasModule';
@@ -116,10 +125,12 @@ function WorkspaceShell() {
   const [dirty, setDirty] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
-  const [pdfWarningTarget, setPdfWarningTarget] = useState<'technical' | 'commercial' | null>(null);
+  const [pdfCenterOpen, setPdfCenterOpen] = useState(false);
+  const [activeFloorPlanBg, setActiveFloorPlanBg] = useState<string | null>(null);
 
   const topologySvgRef = useRef<SVGSVGElement | null>(null);
   const offscreenTopoRef = useRef<SVGSVGElement | null>(null);
+  const offscreenFloorPlanRef = useRef<SVGSVGElement | null>(null);
   const localAutosaveTimerRef = useRef<number | null>(null);
   const cloudAutosaveTimerRef = useRef<number | null>(null);
   const pendingSaveRef = useRef<ProjectRecord | null>(null);
@@ -132,6 +143,17 @@ function WorkspaceShell() {
 
   useEffect(() => {
     activeProjectIdRef.current = activeProject.id;
+    let alive = true;
+    loadFloorPlanBackground(activeProject.id)
+      .then((bg) => {
+        if (alive) setActiveFloorPlanBg(bg);
+      })
+      .catch(() => {
+        if (alive) setActiveFloorPlanBg(null);
+      });
+    return () => {
+      alive = false;
+    };
   }, [activeProject.id]);
 
   const notify = useCallback((msg: string) => {
@@ -409,17 +431,22 @@ function WorkspaceShell() {
     async (file: File) => {
       try {
         flushPendingSave();
-        const { project: imported, hasBackground } = await importFullProjectBundle(file, user?.uid ?? null);
+        const { project: imported, hasBackground, bitrateFixedCount } = await importFullProjectBundle(
+          file,
+          user?.uid ?? null
+        );
         const saved = await saveProject(user?.uid ?? null, imported, true);
         setProjects((prev) => [saved, ...prev]);
         setActiveProject(saved);
         setCompanyProfile(loadCompanyProfile());
         setActiveTab('overview');
         setDirty(false);
+        const fixNote =
+          bitrateFixedCount > 0 ? ` (${bitrateFixedCount} bitrate(s) corrigido(s) para Mbps)` : '';
         notify(
           hasBackground
-            ? 'Projeto completo importado (com imagem/PDF da planta restaurada).'
-            : 'Projeto completo importado com sucesso.'
+            ? `Projeto completo importado com imagem/PDF da planta restaurada.${fixNote}`
+            : `Projeto completo importado com sucesso.${fixNote}`
         );
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Erro ao importar arquivo de backup.');
@@ -586,44 +613,91 @@ function WorkspaceShell() {
     return missing;
   }, [activeProject.address, activeProject.clientName, activeProject.companyName]);
 
-  const runExportTechnicalPdf = async () => {
+  const hasFloorPlan = useMemo(
+    () => hasFloorPlanContent(activeProject.floorPlan, activeFloorPlanBg),
+    [activeProject.floorPlan, activeFloorPlanBg]
+  );
+
+  const openPdfCenter = useCallback(() => {
+    loadFloorPlanBackground(activeProject.id)
+      .then((bg) => setActiveFloorPlanBg(bg))
+      .catch(() => {});
+    setPdfCenterOpen(true);
+  }, [activeProject.id]);
+
+  const runExportUnifiedPdf = async (sections: PdfSectionsSelection) => {
     setExportingPdf(true);
     try {
-      const targetSvg = topologySvgRef.current || offscreenTopoRef.current;
-      await exportTechnicalReportPdf(activeProject, calc, targetSvg);
-      notify('Relatório técnico PDF exportado.');
+      const targetTopo = topologySvgRef.current || offscreenTopoRef.current;
+      const { exportedFloorPlan } = await exportUnifiedPdf({
+        project: activeProject,
+        calc,
+        company: companyProfile,
+        sections,
+        floorPlanSvgEl: offscreenFloorPlanRef.current,
+        topologySvgEl: targetTopo,
+        hasFloorPlan,
+      });
+      setPdfCenterOpen(false);
+      notify(
+        sections.floorPlan && !exportedFloorPlan
+          ? 'PDF Único gerado (sem página em branco para planta vazia).'
+          : 'PDF Único exportado com capa e numeração unificada.'
+      );
     } catch (err) {
       console.error(err);
-      notify('Erro ao gerar o PDF técnico.');
+      notify('Erro ao gerar o PDF Único.');
     } finally {
       setExportingPdf(false);
     }
   };
 
-  const runExportCommercialPdf = async () => {
+  const runExportSinglePdf = async (docType: 'commercial' | 'floorPlan' | 'technical') => {
+    setExportingPdf(true);
     try {
-      await exportCommercialProposalPdf(activeProject, calc, companyProfile);
-      notify('Proposta comercial PDF exportada.');
+      if (docType === 'commercial') {
+        await exportCommercialProposalPdf(activeProject, calc, companyProfile);
+        notify('Proposta Comercial.pdf exportada.');
+      } else if (docType === 'floorPlan') {
+        if (!hasFloorPlan) {
+          notify('Planta baixa vazia. Desenhe ou importe uma planta no Smart Plan.');
+          return;
+        }
+        const ok = await exportFloorPlanPdf(
+          offscreenFloorPlanRef.current,
+          activeProject,
+          'a4',
+          companyProfile
+        );
+        notify(ok ? 'Planta Baixa.pdf exportada.' : 'Não foi possível gerar a Planta Baixa.');
+      } else {
+        const targetTopo = topologySvgRef.current || offscreenTopoRef.current;
+        const result = await exportTechnicalReportPdf(
+          activeProject,
+          calc,
+          targetTopo,
+          companyProfile,
+          offscreenFloorPlanRef.current,
+          hasFloorPlan
+        );
+        notify(
+          result.exportedFloorPlan
+            ? 'Relatório Técnico.pdf exportado com a Planta Baixa incluída.'
+            : 'Relatório Técnico.pdf exportado.'
+        );
+      }
+      setPdfCenterOpen(false);
     } catch (err) {
       console.error(err);
-      notify('Erro ao gerar a proposta comercial.');
+      notify('Erro ao gerar o arquivo PDF.');
+    } finally {
+      setExportingPdf(false);
     }
   };
 
-  const handleExportPdf = () => {
-    if (missingPdfFields.length > 0) {
-      setPdfWarningTarget('technical');
-      return;
-    }
-    void runExportTechnicalPdf();
-  };
-
+  const handleExportPdf = openPdfCenter;
   const handleRequestCommercialPdf = () => {
-    if (missingPdfFields.length > 0) {
-      setPdfWarningTarget('commercial');
-      return;
-    }
-    void runExportCommercialPdf();
+    void runExportSinglePdf('commercial');
   };
 
   const handleChangeCompanyProfile = (next: CompanyProfile) => {
@@ -815,7 +889,7 @@ function WorkspaceShell() {
               className={btnPrimaryCls}
             >
               <FileDown className="w-4 h-4" />
-              <span className="hidden sm:inline">{exportingPdf ? 'Gerando…' : 'Relatório PDF'}</span>
+              <span className="hidden sm:inline">{exportingPdf ? 'Gerando…' : 'Exportar PDF'}</span>
             </button>
           </div>
         </header>
@@ -851,6 +925,8 @@ function WorkspaceShell() {
                 <ProjectInfoModule
                   project={activeProject}
                   clients={clients}
+                  companyProfile={companyProfile}
+                  onChangeCompanyProfile={handleChangeCompanyProfile}
                   onChange={(patch) => updateActiveProject((p) => ({ ...p, ...patch }))}
                   onSyncClient={async () => {
                     const id = await syncClientFromProject(activeProject, true);
@@ -924,9 +1000,16 @@ function WorkspaceShell() {
                   onChangeSlackPercent={(slackPercent) =>
                     updateActiveProject((p) => ({ ...p, cabling: { ...p.cabling, slackPercent } }))
                   }
+                  onOpenPdfCenter={openPdfCenter}
                 />
               )}
-              {activeTab === 'diagnostics' && <DiagnosticsModule calc={calc} />}
+              {activeTab === 'diagnostics' && (
+                <DiagnosticsModule
+                  calc={calc}
+                  onOpenPdfCenter={openPdfCenter}
+                  onExportTechnicalWithPlan={() => void runExportSinglePdf('technical')}
+                />
+              )}
               {activeTab === 'commercial' && (
                 <CommercialModule
                   project={activeProject}
@@ -934,10 +1017,12 @@ function WorkspaceShell() {
                   companyProfile={companyProfile}
                   priceCatalog={priceCatalog}
                   onChangeCompanyProfile={handleChangeCompanyProfile}
+                  onChangeProjectInfo={(patch) => updateActiveProject((p) => ({ ...p, ...patch }))}
                   onSaveToPriceCatalog={handleQuickSavePriceItem}
                   onChangeCommercial={(next) => updateActiveProject((p) => ({ ...p, commercial: next }))}
                   onSaveProposalHistory={handleSaveProposalHistory}
                   onExportProposalPdf={handleRequestCommercialPdf}
+                  onOpenPdfCenter={openPdfCenter}
                 />
               )}
               {activeTab === 'database' && (
@@ -1008,54 +1093,31 @@ function WorkspaceShell() {
           <span>Inteligência que dimensiona. Engenharia que protege.</span>
         </footer>
 
-        {/* In-app warning modal before exporting PDF with incomplete client/address */}
-        {pdfWarningTarget ? (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 no-print">
-            <div className="w-full max-w-md rounded-lg bg-white border border-slate-200 shadow-xl p-6 space-y-4">
-              <div>
-                <h3 className="font-display text-base font-bold text-[#0B1B34]">
-                  Dados cadastrais incompletos para o PDF
-                </h3>
-                <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-                  Os seguintes campos estão vazios e aparecerão como <strong className="font-mono">—</strong> no documento:{' '}
-                  <strong className="text-[#0B1B34]">{missingPdfFields.join(', ')}</strong>.
-                </p>
-              </div>
-              <div className="flex flex-wrap justify-end gap-2 pt-2">
-                <button
-                  className={btnSecondaryCls}
-                  onClick={() => setPdfWarningTarget(null)}
-                >
-                  Cancelar
-                </button>
-                <button
-                  className={btnSecondaryCls}
-                  onClick={() => {
-                    setPdfWarningTarget(null);
-                    setActiveTab('project');
-                  }}
-                >
-                  Preencher agora
-                </button>
-                <button
-                  className={btnPrimaryCls}
-                  onClick={() => {
-                    const target = pdfWarningTarget;
-                    setPdfWarningTarget(null);
-                    if (target === 'technical') void runExportTechnicalPdf();
-                    else void runExportCommercialPdf();
-                  }}
-                >
-                  Exportar mesmo assim
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : null}
+        <PdfExportModal
+          open={pdfCenterOpen}
+          projectTitle={activeProject.projectTitle}
+          hasFloorPlan={hasFloorPlan}
+          missingClientFields={missingPdfFields}
+          exporting={exportingPdf}
+          onClose={() => setPdfCenterOpen(false)}
+          onOpenSmartPlan={() => setActiveTab('smartplan')}
+          onOpenProjectInfo={() => setActiveTab('project')}
+          onExportUnified={(sections) => void runExportUnifiedPdf(sections)}
+          onExportSingle={(docType) => void runExportSinglePdf(docType)}
+        />
 
-        {/* Offscreen Topology SVG so PDF export always embeds the vector diagram from any tab */}
-        <div className="fixed -left-[9999px] top-0 w-[1120px] pointer-events-none opacity-0" aria-hidden="true">
-          <TopologySvgCanvas project={activeProject} calc={calc} svgRef={offscreenTopoRef} />
+        {/* Offscreen Topology & Floor Plan SVGs so PDF export always captures crisp vector graphics from any tab */}
+        <div className="fixed -left-[9999px] top-0 pointer-events-none opacity-0" aria-hidden="true">
+          <div className="w-[1120px]">
+            <TopologySvgCanvas project={activeProject} calc={calc} svgRef={offscreenTopoRef} />
+          </div>
+          <div style={{ width: activeProject.floorPlan.width }}>
+            <FloorPlanExportSvg
+              project={activeProject}
+              bgDataUrl={activeFloorPlanBg}
+              svgRef={offscreenFloorPlanRef}
+            />
+          </div>
         </div>
       </div>
     </div>
