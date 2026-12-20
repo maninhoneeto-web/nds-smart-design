@@ -41,13 +41,15 @@ export function StorageModule({
   const isManual = storage.storageMode === 'manual';
   const nvrCount = Math.max(1, Math.round(storage.nvrCount || 1));
 
-  const daysSeries = Array.from({ length: 7 }, (_, i) => {
-    const day = Math.round(((i + 1) / 7) * storage.retentionDays);
-    return {
-      dia: `D${day}`,
-      tb: Number((calc.storage.dailyStorageTB * day * (1 + storage.storageMarginPercent / 100)).toFixed(2)),
-    };
-  });
+  const totalDays = Math.max(1, Math.round(storage.retentionDays || 1));
+  const rawDays = Array.from({ length: 7 }, (_, i) =>
+    i === 0 ? 1 : i === 6 ? totalDays : Math.max(1, Math.round(1 + (i / 6) * (totalDays - 1)))
+  );
+  const uniqueDays = Array.from(new Set(rawDays)).sort((a, b) => a - b);
+  const daysSeries = uniqueDays.map((day) => ({
+    dia: `D${day}`,
+    tb: Number((calc.storage.dailyStorageTB * day * (1 + storage.storageMarginPercent / 100)).toFixed(2)),
+  }));
 
   const applyCatalogNvr = (id: string) => {
     const found = catalogNvrs.find((n) => n.id === id);
@@ -107,7 +109,7 @@ export function StorageModule({
         <KpiCard
           label="Throughput NVR"
           value={`${formatNumberBR(calc.storage.nvrBandwidthUtilizationPct, 0)}%`}
-          sublabel={`${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)} / ${formatIntBR(calc.storage.nvrTotalIncomingMbps)} Mbps`}
+          sublabel={`${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)} (c/ margem) / ${formatIntBR(calc.storage.nvrTotalIncomingMbps)} Mbps`}
           tone={calc.storage.nvrBandwidthOk && calc.storage.nvrChannelsOk ? 'ok' : 'critical'}
         />
       </div>

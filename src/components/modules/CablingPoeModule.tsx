@@ -200,8 +200,11 @@ export function CablingPoeModule({
               <div className="text-xs font-semibold text-orange-950">
                 Modo Manual ativo — os valores abaixo serão refletidos exatamente na Lista de Materiais, Comercial NDS e PDFs.
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <Field label="Caixas de Cabo 305 m">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <label className="block space-y-1 min-w-0">
+                  <span className="block text-xs font-medium text-slate-700 whitespace-nowrap">
+                    Caixas de Cabo 305 m
+                  </span>
                   <input
                     type="number"
                     min={0}
@@ -215,8 +218,11 @@ export function CablingPoeModule({
                       });
                     }}
                   />
-                </Field>
-                <Field label="Metragem Total (m)">
+                </label>
+                <label className="block space-y-1 min-w-0">
+                  <span className="block text-xs font-medium text-slate-700 whitespace-nowrap">
+                    Metragem Total (m)
+                  </span>
                   <input
                     type="number"
                     min={0}
@@ -230,8 +236,11 @@ export function CablingPoeModule({
                       });
                     }}
                   />
-                </Field>
-                <Field label="Total de Pontos (opc.)">
+                </label>
+                <label className="block space-y-1 min-w-0">
+                  <span className="block text-xs font-medium text-slate-700 whitespace-nowrap">
+                    Total de Pontos (opc.)
+                  </span>
                   <input
                     type="number"
                     min={0}
@@ -245,7 +254,7 @@ export function CablingPoeModule({
                       });
                     }}
                   />
-                </Field>
+                </label>
               </div>
             </div>
           ) : null}

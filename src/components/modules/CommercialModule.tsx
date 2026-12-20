@@ -343,7 +343,7 @@ export function CommercialModule({
       <div
         className={
           viewMode === 'split'
-            ? 'grid grid-cols-1 xl:grid-cols-[1.06fr_0.94fr] gap-5 items-start'
+            ? 'grid grid-cols-1 xl:grid-cols-2 gap-5 items-start'
             : 'grid grid-cols-1 gap-5'
         }
       >
@@ -351,7 +351,7 @@ export function CommercialModule({
         {viewMode !== 'preview' ? (
           <div className="space-y-4 min-w-0">
             {/* 5-Tab Bar */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-1.5 grid grid-cols-2 sm:grid-cols-5 gap-1 shadow-xs">
+            <div className="bg-white border border-slate-200 rounded-2xl p-1.5 flex flex-wrap xl:flex-nowrap gap-1 shadow-xs">
               {tabs.map((t) => {
                 const Icon = t.icon;
                 const active = editorTab === t.id;
@@ -360,14 +360,14 @@ export function CommercialModule({
                     key={t.id}
                     type="button"
                     onClick={() => setEditorTab(t.id)}
-                    className={`flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2.5 text-[11px] font-bold uppercase tracking-wide transition-all cursor-pointer ${
+                    className={`flex-1 flex items-center justify-center gap-1 rounded-xl px-2 py-2 text-[10px] font-bold uppercase tracking-tight transition-all cursor-pointer whitespace-nowrap ${
                       active
                         ? 'bg-[#EA580C] text-white shadow-xs'
                         : 'text-slate-600 hover:bg-slate-100 hover:text-[#0B1B34]'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{t.label}</span>
+                    <span>{t.label}</span>
                   </button>
                 );
               })}
@@ -937,19 +937,19 @@ export function CommercialModule({
                       {companyProfile.email ? (
                         <div className="flex items-center gap-1.5 uppercase">
                           <Mail className="w-2.5 h-2.5 text-[#EA580C] shrink-0" />
-                          <span className="truncate">{companyProfile.email}</span>
+                          <span className="break-all">{companyProfile.email}</span>
                         </div>
                       ) : null}
                       {companyProfile.website ? (
                         <div className="flex items-center gap-1.5 uppercase">
                           <Globe className="w-2.5 h-2.5 text-[#EA580C] shrink-0" />
-                          <span className="truncate">{companyProfile.website}</span>
+                          <span className="break-all">{companyProfile.website}</span>
                         </div>
                       ) : null}
                       {companyProfile.legalName ? (
                         <div className="flex items-center gap-1.5 uppercase font-semibold text-slate-700">
                           <Building2 className="w-2.5 h-2.5 text-slate-400 shrink-0" />
-                          <span className="truncate">{companyProfile.legalName}</span>
+                          <span className="break-words">{companyProfile.legalName}</span>
                         </div>
                       ) : null}
                       {companyProfile.cnpj ? (
@@ -994,7 +994,7 @@ export function CommercialModule({
                   <div className="text-[9px] font-bold uppercase tracking-wider text-slate-400 italic">
                     Dados do Cliente
                   </div>
-                  <div className="font-display text-sm font-extrabold text-[#0B1B34] uppercase truncate">
+                  <div className="font-display text-sm font-extrabold text-[#0B1B34] uppercase break-words leading-snug">
                     {project.companyName || project.clientName || '—'}
                   </div>
                   {project.companyName && project.clientName ? (

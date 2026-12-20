@@ -120,7 +120,7 @@ export function SwitchesNetworkModule({
         <KpiCard
           label="Tráfego Agregado Total"
           value={`${formatNumberBR(calc.network.totalAggregatedMbps, 0)} Mbps`}
-          sublabel={`Vídeo: ${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)} + Est.: ${formatNumberBR(calc.network.monitoringTrafficMbps, 0)} Mbps`}
+          sublabel={`Vídeo (c/ margem): ${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)} + Est.: ${formatNumberBR(calc.network.monitoringTrafficMbps, 0)} Mbps`}
           tone="tech"
         />
         <KpiCard

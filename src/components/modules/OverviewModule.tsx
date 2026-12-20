@@ -95,7 +95,7 @@ export function OverviewModule({
           tone={calc.poe.poeBalanceW < 0 ? 'critical' : calc.poe.poeUtilizationPct > 85 ? 'warning' : 'ok'}
         />
         <KpiCard
-          label="Tráfego de Vídeo Estimado"
+          label="Tráfego de Vídeo (c/ margem)"
           value={`${formatNumberBR(calc.network.totalEstimatedTrafficMbps, 0)} Mbps`}
           sublabel={`Uplink ${formatIntBR(calc.network.uplinkCapacityMbps)} Mbps (${formatNumberBR(calc.network.uplinkUtilizationPct, 0)}%)`}
           tone={calc.network.uplinkUtilizationPct > 90 ? 'critical' : calc.network.uplinkUtilizationPct > 70 ? 'warning' : 'tech'}

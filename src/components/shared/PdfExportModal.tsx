@@ -53,7 +53,7 @@ export function PdfExportModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 no-print">
-      <div className="w-full max-w-xl rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-2xl rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="bg-[#0B1B34] text-white px-5 py-4 flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -230,20 +230,20 @@ export function PdfExportModal({
                 type="button"
                 disabled={exporting}
                 onClick={() => onExportSingle('commercial')}
-                className={`${btnSecondaryCls} justify-center text-xs py-2 px-2.5`}
+                className={`${btnSecondaryCls} justify-center text-xs py-2 px-3 whitespace-nowrap`}
               >
                 <FileDown className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
-                <span className="truncate">Proposta Comercial.pdf</span>
+                <span>Proposta Comercial.pdf</span>
               </button>
               <button
                 type="button"
                 disabled={exporting || !hasFloorPlan}
                 title={!hasFloorPlan ? 'Desenhe ou importe uma planta no Smart Plan primeiro' : undefined}
                 onClick={() => onExportSingle('floorPlan')}
-                className={`${btnSecondaryCls} justify-center text-xs py-2 px-2.5`}
+                className={`${btnSecondaryCls} justify-center text-xs py-2 px-3 whitespace-nowrap`}
               >
                 <FileDown className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />
-                <span className="truncate">Planta Baixa.pdf</span>
+                <span>Planta Baixa.pdf</span>
               </button>
               <button
                 type="button"
@@ -254,10 +254,10 @@ export function PdfExportModal({
                     : 'Gera o Relatório Técnico sem página em branco (planta vazia)'
                 }
                 onClick={() => onExportSingle('technical')}
-                className={`${btnSecondaryCls} justify-center text-xs py-2 px-2.5`}
+                className={`${btnSecondaryCls} justify-center text-xs py-2 px-3 whitespace-nowrap`}
               >
                 <FileDown className="w-3.5 h-3.5 text-[#0B1B34] shrink-0" />
-                <span className="truncate">Relatório Técnico.pdf</span>
+                <span>Relatório Técnico.pdf</span>
               </button>
             </div>
           </div>

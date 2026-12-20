@@ -109,7 +109,7 @@ export function CamerasModule({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <KpiCard label="Total de Câmeras" value={formatIntBR(calc.cameras.totalCameras)} sublabel={`${groups.length} grupo(s)`} />
         <KpiCard label="Câmeras PoE / PoE+" value={formatIntBR(calc.cameras.poeCameras)} sublabel={`${formatIntBR(calc.cameras.individualPowerCameras)} fonte individual`} tone="tech" />
-        <KpiCard label="Tráfego de Vídeo" value={`${formatNumberBR(calc.network.rawVideoTrafficMbps, 1)} Mbps`} sublabel="Estimativa direta (Mbps)" />
+        <KpiCard label="Tráfego de Vídeo (Bruto)" value={`${formatNumberBR(calc.network.rawVideoTrafficMbps, 1)} Mbps`} sublabel="Estimativa direta, sem margem" />
         <KpiCard
           label="Potência PoE / Ponto"
           value={calc.cameras.highestSingleCameraPdW > 0 ? `${formatNumberBR(calc.cameras.highestSingleCameraPdW, 1)} W` : '0 W'}
