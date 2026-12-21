@@ -120,6 +120,41 @@ export type FloorRoomType =
   | 'circulacao'
   | 'deposito';
 
+export type FloorTextureType =
+  | 'madeira'
+  | 'porcelanato'
+  | 'carpete'
+  | 'concreto'
+  | 'asfalto'
+  | 'grama';
+
+export type FloorRenderStyle = 'technical' | 'humanized';
+
+export type FloorSymbolKind =
+  | 'door'
+  | 'door_double'
+  | 'window'
+  | 'desk_chair'
+  | 'meeting_table'
+  | 'sofa'
+  | 'counter'
+  | 'toilet'
+  | 'sink'
+  | 'car'
+  | 'shelf';
+
+export interface FloorProp {
+  id: string;
+  kind: FloorSymbolKind;
+  x: number;
+  y: number;
+  widthM: number;
+  heightM: number;
+  rotationDeg: number;
+  flipX?: boolean;
+  label?: string;
+}
+
 export interface FloorWall {
   id: string;
   x1: number;
@@ -130,6 +165,7 @@ export interface FloorWall {
   label?: string;
   color?: string;
   roomType?: FloorRoomType;
+  floorTexture?: FloorTextureType;
 }
 
 export type FloorNodeType = 'camera' | 'switch' | 'rack' | 'nvr' | 'point' | 'electrical';
@@ -192,6 +228,8 @@ export interface FloorPlanLayers {
   infra: boolean;
   grid: boolean;
   labels: boolean;
+  props?: boolean;
+  dimensions?: boolean;
 }
 
 export interface FloorPlanSheet {
@@ -207,11 +245,15 @@ export interface FloorPlanSheet {
   fovMode?: FloorFovMode;
   legendVisible?: boolean;
   legendPosition?: FloorLegendPosition;
+  renderStyle?: FloorRenderStyle;
+  wallThicknessPx?: number;
+  showDimensions?: boolean;
   backgroundFileName?: string;
   walls: FloorWall[];
   nodes: FloorNode[];
   cables: FloorCable[];
   texts: FloorTextNote[];
+  props?: FloorProp[];
   layers: FloorPlanLayers;
 }
 
@@ -226,11 +268,15 @@ export interface FloorPlanState {
   fovMode?: FloorFovMode; // 'hidden' | 'selected' | 'all', default 'selected'
   legendVisible?: boolean; // default true
   legendPosition?: FloorLegendPosition; // default 'bottom-left'
+  renderStyle?: FloorRenderStyle; // 'technical' | 'humanized'
+  wallThicknessPx?: number; // configurable wall thickness (3-12px)
+  showDimensions?: boolean; // architectural room dimensions in meters
   backgroundFileName?: string;
   walls: FloorWall[];
   nodes: FloorNode[];
   cables: FloorCable[];
   texts: FloorTextNote[];
+  props?: FloorProp[]; // 2D architectural doors, windows & furniture
   layers: FloorPlanLayers;
   sheets?: FloorPlanSheet[]; // unlimited multi-floor-plan tabs (mirrors active sheet onto top-level fields)
   activeSheetId?: string;

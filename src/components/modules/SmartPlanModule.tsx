@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Armchair,
+  Building2,
   Cable,
   Camera,
   CheckSquare,
@@ -21,6 +23,7 @@ import {
   Plus,
   Redo2,
   RefreshCw,
+  RotateCw,
   Ruler,
   Scan,
   Server,
@@ -67,17 +70,36 @@ import type {
   FloorPlanLayers,
   FloorPlanSheet,
   FloorPlanState,
+  FloorProp,
+  FloorRenderStyle,
   FloorRoomType,
+  FloorSymbolKind,
   FloorTextNote,
+  FloorTextureType,
   FloorWall,
   ProjectRecord,
 } from '../../types/project';
+import {
+  FLOOR_TEXTURES,
+  FloorPropSvg,
+  FloorTextureDefs,
+  RoomDimensionsSvg,
+  SYMBOL_CATALOG,
+  SymbolPreviewSvg,
+  getFloorTexturePatternId,
+  getSymbolCatalogItem,
+  inferFloorTexture,
+} from '../shared/FloorPlanArchitecturalSvg';
 import {
   DEFAULT_ICON_SCALE,
   FloorPlanMarkerSvg,
   LegendMiniIcon,
   MARKER_COLOR_SWATCHES,
 } from '../shared/FloorPlanMarkerSvg';
+import {
+  FloorPlanWizardModal,
+  type GeneratedHumanizedPlan,
+} from '../shared/FloorPlanWizardModal';
 import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../shared/UiPrimitives';
 
 type ToolId =
@@ -287,8 +309,11 @@ export function SmartPlanModule({
   const [selectedCableId, setSelectedCableId] = useState<string | null>(null);
   const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
+  const [selectedPropId, setSelectedPropId] = useState<string | null>(null);
   const [allSelected, setAllSelected] = useState(false);
   const [hoveredEraseKey, setHoveredEraseKey] = useState<string | null>(null);
+  const [rightPanelTab, setRightPanelTab] = useState<'plan' | 'library'>('plan');
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   // Sheet rename / delete / clear confirmation modals
   const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
@@ -350,6 +375,7 @@ export function SmartPlanModule({
     orig: FloorWall;
   } | null>(null);
   const dragTextRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
+  const dragPropRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
   const panStartRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
 
   // Pending camera from tray to place on click
@@ -377,6 +403,7 @@ export function SmartPlanModule({
     setSelectedCableId(null);
     setSelectedWallId(null);
     setSelectedTextId(null);
+    setSelectedPropId(null);
     setAllSelected(false);
     setHoveredEraseKey(null);
     setDraftStart(null);
@@ -390,6 +417,7 @@ export function SmartPlanModule({
     setUndoStack([]);
     setRedoStack([]);
     setBlankModalOpen(false);
+    setWizardOpen(false);
     setClearModalOpen(false);
     setDeleteSheetConfirmId(null);
     setRenamingSheetId(null);
@@ -408,6 +436,7 @@ export function SmartPlanModule({
     setSelectedCableId(null);
     setSelectedWallId(null);
     setSelectedTextId(null);
+    setSelectedPropId(null);
     setAllSelected(false);
     setHoveredEraseKey(null);
     setDraftStart(null);
@@ -587,11 +616,13 @@ export function SmartPlanModule({
       nodes: [],
       cables: [],
       texts: [],
+      props: [],
     });
     setSelectedNodeId(null);
     setSelectedCableId(null);
     setSelectedWallId(null);
     setSelectedTextId(null);
+    setSelectedPropId(null);
     setAllSelected(false);
     setClearModalOpen(false);
     showToast(
@@ -611,7 +642,8 @@ export function SmartPlanModule({
   );
 
   const handleSelectAll = useCallback(() => {
-    const totalItems = fp.nodes.length + fp.walls.length + fp.cables.length + fp.texts.length;
+    const propsCount = fp.props?.length || 0;
+    const totalItems = fp.nodes.length + fp.walls.length + fp.cables.length + fp.texts.length + propsCount;
     if (totalItems === 0) {
       showToast('A planta atual não possui itens para selecionar.');
       return;
@@ -621,13 +653,15 @@ export function SmartPlanModule({
     setSelectedCableId(null);
     setSelectedWallId(null);
     setSelectedTextId(null);
+    setSelectedPropId(null);
     setAllSelected(true);
     showToast(`${totalItems} item(ns) selecionados. Arraste para mover todos ou pressione Del para apagar.`);
-  }, [fp.cables.length, fp.nodes.length, fp.texts.length, fp.walls.length, showToast]);
+  }, [fp.cables.length, fp.nodes.length, fp.props?.length, fp.texts.length, fp.walls.length, showToast]);
 
   const handleDeleteSelected = useCallback(() => {
     if (allSelected) {
-      const total = fp.nodes.length + fp.walls.length + fp.cables.length + fp.texts.length;
+      const propsCount = fp.props?.length || 0;
+      const total = fp.nodes.length + fp.walls.length + fp.cables.length + fp.texts.length + propsCount;
       if (total === 0) {
         setAllSelected(false);
         return false;
@@ -638,6 +672,7 @@ export function SmartPlanModule({
         walls: [],
         cables: [],
         texts: [],
+        props: [],
       });
       setAllSelected(false);
       showToast(`${total} item(ns) removidos. Use Ctrl+Z para desfazer.`);
@@ -667,12 +702,17 @@ export function SmartPlanModule({
       setSelectedTextId(null);
       return true;
     }
+    if (selectedPropId) {
+      commitFloorPlan({ ...fp, props: (fp.props || []).filter((p) => p.id !== selectedPropId) });
+      setSelectedPropId(null);
+      return true;
+    }
     return false;
-  }, [allSelected, commitFloorPlan, fp, selectedCableId, selectedNodeId, selectedTextId, selectedWallId, showToast]);
+  }, [allSelected, commitFloorPlan, fp, selectedCableId, selectedNodeId, selectedPropId, selectedTextId, selectedWallId, showToast]);
 
   // Continuous eraser helper (records 1 Undo snapshot per stroke)
   const eraseElement = useCallback(
-    (kind: 'node' | 'wall' | 'cable' | 'text', id: string) => {
+    (kind: 'node' | 'wall' | 'cable' | 'text' | 'prop', id: string) => {
       if (!dragSnapshotRef.current) {
         dragSnapshotRef.current = cloneFp(fp);
       }
@@ -690,13 +730,16 @@ export function SmartPlanModule({
       } else if (kind === 'cable') {
         emitFloorPlan({ ...fp, cables: fp.cables.filter((c) => c.id !== id) });
         if (selectedCableId === id) setSelectedCableId(null);
+      } else if (kind === 'prop') {
+        emitFloorPlan({ ...fp, props: (fp.props || []).filter((p) => p.id !== id) });
+        if (selectedPropId === id) setSelectedPropId(null);
       } else {
         emitFloorPlan({ ...fp, texts: fp.texts.filter((t) => t.id !== id) });
         if (selectedTextId === id) setSelectedTextId(null);
       }
       setHoveredEraseKey(null);
     },
-    [emitFloorPlan, fp, selectedCableId, selectedNodeId, selectedTextId, selectedWallId]
+    [emitFloorPlan, fp, selectedCableId, selectedNodeId, selectedPropId, selectedTextId, selectedWallId]
   );
 
   const handleDuplicateSelected = useCallback(() => {
@@ -746,6 +789,20 @@ export function SmartPlanModule({
       showToast(copy.kind === 'room' ? 'Ambiente duplicado.' : 'Parede duplicada.');
       return;
     }
+    if (selectedPropId) {
+      const orig = (fp.props || []).find((p) => p.id === selectedPropId);
+      if (!orig) return;
+      const copy: FloorProp = {
+        ...orig,
+        id: makeId('prop'),
+        x: orig.x + offset,
+        y: orig.y + offset,
+      };
+      commitFloorPlan({ ...fp, props: [...(fp.props || []), copy] });
+      setSelectedPropId(copy.id);
+      showToast('Objeto duplicado.');
+      return;
+    }
     if (selectedTextId) {
       const orig = fp.texts.find((t) => t.id === selectedTextId);
       if (!orig) return;
@@ -759,7 +816,7 @@ export function SmartPlanModule({
       setSelectedTextId(copy.id);
       showToast('Texto duplicado.');
     }
-  }, [commitFloorPlan, fp, selectedNodeId, selectedTextId, selectedWallId, showToast]);
+  }, [commitFloorPlan, fp, selectedNodeId, selectedPropId, selectedTextId, selectedWallId, showToast]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -882,10 +939,17 @@ export function SmartPlanModule({
     }))
     .filter((x) => x.remaining > 0);
 
+  const propsList = fp.props || [];
+  const isHumanized = fp.renderStyle === 'humanized';
+  const wallThick = fp.wallThicknessPx ?? (isHumanized ? 6 : 4);
+  const showProps = (fp.layers.props ?? true) && isHumanized;
+  const showDims = Boolean(fp.showDimensions) && (fp.layers.dimensions ?? true);
+
   const selectedNode = fp.nodes.find((n) => n.id === selectedNodeId) || null;
   const selectedCable = fp.cables.find((c) => c.id === selectedCableId) || null;
   const selectedWall = fp.walls.find((w) => w.id === selectedWallId) || null;
   const selectedText = fp.texts.find((t) => t.id === selectedTextId) || null;
+  const selectedProp = propsList.find((p) => p.id === selectedPropId) || null;
 
   const camNodes = useMemo(() => fp.nodes.filter((n) => n.type === 'camera'), [fp.nodes]);
   const swNodes = useMemo(() => fp.nodes.filter((n) => n.type === 'switch'), [fp.nodes]);
@@ -1089,11 +1153,15 @@ export function SmartPlanModule({
       fovMode: 'selected',
       legendVisible: true,
       legendPosition: 'bottom-left',
+      renderStyle: 'technical',
+      wallThicknessPx: 6,
+      showDimensions: false,
       backgroundFileName: undefined,
       walls: [],
       nodes: [],
       cables: [],
       texts: [],
+      props: [],
       layers: {
         background: false,
         walls: true,
@@ -1103,6 +1171,8 @@ export function SmartPlanModule({
         infra: true,
         grid: true,
         labels: true,
+        props: true,
+        dimensions: true,
       },
     };
     undoBySheetRef.current[activeSheetId] = [];
@@ -1113,6 +1183,7 @@ export function SmartPlanModule({
     setSelectedCableId(null);
     setSelectedWallId(null);
     setSelectedTextId(null);
+    setSelectedPropId(null);
     setAllSelected(false);
     setDraftStart(null);
     setDraftCablePts([]);
@@ -1306,6 +1377,7 @@ export function SmartPlanModule({
       setSelectedCableId(null);
       setSelectedWallId(null);
       setSelectedTextId(null);
+      setSelectedPropId(null);
       setAllSelected(false);
       return;
     }
@@ -1402,6 +1474,7 @@ export function SmartPlanModule({
             points: c.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
           })),
           texts: orig.texts.map((t) => ({ ...t, x: t.x + dx, y: t.y + dy })),
+          props: (orig.props || []).map((p) => ({ ...p, x: p.x + dx, y: p.y + dy })),
         });
       }
       return;
@@ -1509,6 +1582,17 @@ export function SmartPlanModule({
         ...fp,
         texts: fp.texts.map((t) => (t.id === id ? { ...t, x: target.x, y: target.y } : t)),
       });
+      return;
+    }
+
+    if (dragPropRef.current) {
+      const { id, offsetX, offsetY } = dragPropRef.current;
+      dragMovedRef.current = true;
+      const target = snap({ x: raw.x - offsetX, y: raw.y - offsetY });
+      emitFloorPlan({
+        ...fp,
+        props: (fp.props || []).map((p) => (p.id === id ? { ...p, x: target.x, y: target.y } : p)),
+      });
     }
   };
 
@@ -1531,6 +1615,7 @@ export function SmartPlanModule({
     rotateNodeRef.current = null;
     dragWallRef.current = null;
     dragTextRef.current = null;
+    dragPropRef.current = null;
     panStartRef.current = null;
   };
 
@@ -1560,6 +1645,7 @@ export function SmartPlanModule({
       setSelectedCableId(null);
       setSelectedWallId(null);
       setSelectedTextId(null);
+      setSelectedPropId(null);
       const raw = clientToSvg(e.clientX, e.clientY);
       beginDragSnapshot();
       dragNodeRef.current = { id: node.id, offsetX: raw.x - node.x, offsetY: raw.y - node.y };
@@ -1588,6 +1674,7 @@ export function SmartPlanModule({
     setSelectedNodeId(null);
     setSelectedCableId(null);
     setSelectedTextId(null);
+    setSelectedPropId(null);
     beginDragSnapshot();
     dragWallRef.current = {
       id: w.id,
@@ -1615,9 +1702,34 @@ export function SmartPlanModule({
     setSelectedNodeId(null);
     setSelectedCableId(null);
     setSelectedWallId(null);
+    setSelectedPropId(null);
     const raw = clientToSvg(e.clientX, e.clientY);
     beginDragSnapshot();
     dragTextRef.current = { id: t.id, offsetX: raw.x - t.x, offsetY: raw.y - t.y };
+  };
+
+  const handlePropPointerDown = (e: React.PointerEvent, p: FloorProp) => {
+    if (tool === 'eraser') {
+      e.stopPropagation();
+      eraserStrokeActiveRef.current = true;
+      eraseElement('prop', p.id);
+      return;
+    }
+    if (tool !== 'select') return;
+    e.stopPropagation();
+    if (allSelected) {
+      beginDragSnapshot();
+      dragAllRef.current = { startSvg: clientToSvg(e.clientX, e.clientY), orig: cloneFp(fp) };
+      return;
+    }
+    setSelectedPropId(p.id);
+    setSelectedNodeId(null);
+    setSelectedCableId(null);
+    setSelectedWallId(null);
+    setSelectedTextId(null);
+    const raw = clientToSvg(e.clientX, e.clientY);
+    beginDragSnapshot();
+    dragPropRef.current = { id: p.id, offsetX: raw.x - p.x, offsetY: raw.y - p.y };
   };
 
   const updateSelectedNode = (patch: Partial<FloorNode>) => {
@@ -1652,8 +1764,117 @@ export function SmartPlanModule({
     });
   };
 
+  const updateSelectedProp = (patch: Partial<FloorProp>) => {
+    if (!selectedPropId) return;
+    commitFloorPlan({
+      ...fp,
+      props: (fp.props || []).map((p) => (p.id === selectedPropId ? { ...p, ...patch } : p)),
+    });
+  };
+
+  const handleAddProp = (kind: FloorSymbolKind) => {
+    const item = getSymbolCatalogItem(kind);
+    const center = snap({ x: fp.width / 2, y: fp.height / 2 });
+    const jitter = ((fp.props?.length || 0) % 5) * Math.max(12, Math.round(fp.gridSizePx * 0.5));
+    const prop: FloorProp = {
+      id: makeId('prop'),
+      kind,
+      x: Math.min(fp.width - 40, center.x + jitter),
+      y: Math.min(fp.height - 40, center.y + jitter),
+      widthM: item.defaultWidthM,
+      heightM: item.defaultHeightM,
+      rotationDeg: 0,
+      label: item.label,
+    };
+    const wasTech = fp.renderStyle !== 'humanized';
+    commitFloorPlan({
+      ...fp,
+      renderStyle: 'humanized',
+      wallThicknessPx: fp.wallThicknessPx ?? 6,
+      showDimensions: fp.showDimensions ?? true,
+      props: [...(fp.props || []), prop],
+      layers: { ...fp.layers, props: true, dimensions: fp.layers.dimensions ?? true },
+    });
+    setSelectedPropId(prop.id);
+    setSelectedNodeId(null);
+    setSelectedCableId(null);
+    setSelectedWallId(null);
+    setSelectedTextId(null);
+    setTool('select');
+    showToast(
+      wasTech
+        ? `${item.label} inserido! Estilo alternado para Humanizado.`
+        : `${item.label} inserido. Arraste para posicionar.`
+    );
+  };
+
+  const handleSetRenderStyle = (style: FloorRenderStyle) => {
+    emitFloorPlan({
+      ...fp,
+      renderStyle: style,
+      wallThicknessPx: style === 'humanized' ? fp.wallThicknessPx ?? 6 : fp.wallThicknessPx,
+      showDimensions: style === 'humanized' ? fp.showDimensions ?? true : fp.showDimensions,
+      layers: {
+        ...fp.layers,
+        props: fp.layers.props ?? true,
+        dimensions: fp.layers.dimensions ?? true,
+      },
+    });
+  };
+
+  const handleToggleDimensions = () => {
+    const next = !(Boolean(fp.showDimensions) && (fp.layers.dimensions ?? true));
+    emitFloorPlan({
+      ...fp,
+      showDimensions: next,
+      layers: { ...fp.layers, dimensions: next },
+    });
+  };
+
+  const handleGenerateWizardPlan = async (result: GeneratedHumanizedPlan) => {
+    if (result.target === 'new_sheet') {
+      const synced = syncActiveSheetIntoFloorPlan(fp);
+      const currentSheets = getFloorPlanSheets(synced);
+      const newId = makeId('sheet');
+      const newSheet: FloorPlanSheet = {
+        ...result.plan,
+        id: newId,
+        name: result.sheetName,
+      };
+      const nextSheets = [...currentSheets, newSheet];
+      onChangeFloorPlan(buildFloorPlanStateFromSheets(nextSheets, newId));
+      setRightPanelTab('library');
+      showToast(`Planta humanizada "${newSheet.name}" criada! Adicione câmeras ou móveis 2D.`);
+      window.setTimeout(() => fitToView(), 60);
+      return;
+    }
+
+    await deleteFloorPlanBackground(project.id, activeSheetId);
+    setBgDataUrl(null);
+    onSheetBackgroundChange?.(activeSheetId, null);
+    commitFloorPlan({
+      ...fp,
+      ...result.plan,
+    });
+    setSelectedNodeId(null);
+    setSelectedCableId(null);
+    setSelectedWallId(null);
+    setSelectedTextId(null);
+    setSelectedPropId(null);
+    setAllSelected(false);
+    setRightPanelTab('library');
+    showToast(`Planta "${activeSheet.name}" gerada por medidas no estilo Humanizado.`);
+    window.setTimeout(() => fitToView(), 60);
+  };
+
   const toggleLayer = (key: keyof FloorPlanLayers) => {
-    emitFloorPlan({ ...fp, layers: { ...fp.layers, [key]: !fp.layers[key] } });
+    const currentVal = key === 'props' || key === 'dimensions' ? (fp.layers[key] ?? true) : fp.layers[key];
+    const nextVal = !currentVal;
+    emitFloorPlan({
+      ...fp,
+      ...(key === 'dimensions' ? { showDimensions: nextVal } : {}),
+      layers: { ...fp.layers, [key]: nextVal },
+    });
   };
 
   const totalPlanCablesM = fp.cables.reduce((acc, c) => acc + c.estimatedLengthM, 0);
@@ -1697,7 +1918,13 @@ export function SmartPlanModule({
 
   const planWidthM = fp.width * mPerPx;
   const planHeightM = fp.height * mPerPx;
-  const hasExistingContent = fp.walls.length > 0 || fp.nodes.length > 0 || fp.cables.length > 0 || fp.texts.length > 0 || Boolean(bgDataUrl);
+  const hasExistingContent =
+    fp.walls.length > 0 ||
+    fp.nodes.length > 0 ||
+    fp.cables.length > 0 ||
+    fp.texts.length > 0 ||
+    propsList.length > 0 ||
+    Boolean(bgDataUrl);
 
   const selectedWallLengthM =
     selectedWall && selectedWall.kind === 'wall'
@@ -1727,12 +1954,59 @@ export function SmartPlanModule({
         </div>
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           <button
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#0284C7] hover:bg-[#0369A1] text-white px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+            onClick={() => setWizardOpen(true)}
+            title="Gerar planta humanizada 2D rapidamente informando medidas e pisos dos ambientes"
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            Criar por Medidas
+          </button>
+
+          {/* Segmented style toggle: Técnico | Humanizado */}
+          <div className="inline-flex rounded-md border border-slate-300 bg-slate-50 overflow-hidden text-xs">
+            <button
+              type="button"
+              onClick={() => handleSetRenderStyle('technical')}
+              className={`px-2 py-1.5 font-semibold cursor-pointer transition-colors ${
+                !isHumanized ? 'bg-[#0B1B34] text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+              title="Visual técnico limpo para engenharia"
+            >
+              Técnico
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSetRenderStyle('humanized')}
+              className={`px-2 py-1.5 font-semibold border-l border-slate-300 cursor-pointer transition-colors ${
+                isHumanized ? 'bg-[#0B1B34] text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+              title="Planta humanizada com pisos texturizados, paredes grossas e móveis 2D"
+            >
+              Humanizado
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleDimensions}
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+              showDims
+                ? 'bg-sky-50 text-[#0369A1] border-[#0284C7]'
+                : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+            }`}
+            title="Exibir ou ocultar cotas automáticas em metros"
+          >
+            <Ruler className="w-3.5 h-3.5" />
+            Cotas
+          </button>
+
+          <button
             className={`${btnSecondaryCls} px-2.5 py-1.5 text-xs`}
             onClick={() => setBlankModalOpen(true)}
             title="Criar uma nova planta em branco definindo largura, comprimento e grade"
           >
             <FilePlus2 className="w-3.5 h-3.5" />
-            Nova Planta em Branco
+            Em Branco
           </button>
           <input
             ref={fileInputRef}
@@ -1752,7 +2026,7 @@ export function SmartPlanModule({
             title="Importar planta baixa em PDF, PNG ou JPG"
           >
             <Upload className="w-3.5 h-3.5" />
-            {importingBg ? 'Importando…' : 'Importar Planta'}
+            {importingBg ? 'Importando…' : 'Importar'}
           </button>
           <button
             className={`${btnSecondaryCls} px-2.5 py-1.5 text-xs text-red-700 hover:bg-red-50 hover:border-red-300`}
@@ -1760,7 +2034,7 @@ export function SmartPlanModule({
             title="Limpar desenhos ou tudo da planta atual"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            Limpar Planta
+            Limpar
           </button>
           <button
             className={`${btnSecondaryCls} px-2.5 py-1.5 text-xs`}
@@ -2018,7 +2292,7 @@ export function SmartPlanModule({
                 <span>
                   {allSelected ? (
                     <strong className="text-[#0284C7]">
-                      Tudo selecionado ({fp.nodes.length + fp.walls.length + fp.cables.length + fp.texts.length} itens) — arraste para mover o conjunto ou pressione Del para apagar.
+                      Tudo selecionado ({fp.nodes.length + fp.walls.length + fp.cables.length + fp.texts.length + propsList.length} itens) — arraste para mover o conjunto ou pressione Del para apagar.
                     </strong>
                   ) : (
                     <>
@@ -2029,7 +2303,7 @@ export function SmartPlanModule({
               )}
               {tool === 'eraser' && (
                 <span className="text-red-700 font-semibold">
-                  Modo Borracha: clique ou arraste sobre paredes, câmeras, cabos, pontos ou textos para apagar (Ctrl+Z desfaz).
+                  Modo Borracha: clique ou arraste sobre paredes, móveis, câmeras, cabos ou textos para apagar (Ctrl+Z desfaz).
                 </span>
               )}
               {(tool === 'camera' || tool === 'switch' || tool === 'rack' || tool === 'nvr' || tool === 'point' || tool === 'electrical') && (
@@ -2077,7 +2351,7 @@ export function SmartPlanModule({
                 <CheckSquare className="w-3 h-3" />
                 Tudo
               </button>
-              {(selectedNodeId || selectedWallId || selectedTextId) ? (
+              {(selectedNodeId || selectedWallId || selectedTextId || selectedPropId) ? (
                 <button
                   onClick={handleDuplicateSelected}
                   className="p-1 rounded border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
@@ -2191,13 +2465,14 @@ export function SmartPlanModule({
                       d={`M ${fp.gridSizePx} 0 L 0 0 0 ${fp.gridSizePx}`}
                       fill="none"
                       stroke="#CBD5E1"
-                      strokeOpacity={bgDataUrl ? 0.32 : 0.72}
+                      strokeOpacity={bgDataUrl ? 0.28 : isHumanized ? 0.28 : 0.72}
                       strokeWidth={bgDataUrl ? 0.65 : 0.85}
                     />
                   </pattern>
                   <clipPath id="sp-plan-clip">
                     <rect x="0" y="0" width={fp.width} height={fp.height} />
                   </clipPath>
+                  <FloorTextureDefs prefix="sp" />
                 </defs>
 
                 {/* Background Layer */}
@@ -2227,12 +2502,21 @@ export function SmartPlanModule({
                         const rw = Math.abs(w.x2 - w.x1);
                         const rh = Math.abs(w.y2 - w.y1);
                         const preset = getRoomPreset(w.roomType);
+                        const tex = w.floorTexture || inferFloorTexture(w.roomType);
                         const fill = isEraseHover
                           ? 'rgba(220,38,38,0.16)'
                           : bgDataUrl
                           ? 'rgba(241,245,249,0.22)'
+                          : isHumanized
+                          ? `url(#${getFloorTexturePatternId('sp', tex)})`
                           : w.color || preset.color;
-                        const stroke = isEraseHover ? '#DC2626' : isSel ? '#0284C7' : preset.stroke;
+                        const stroke = isEraseHover
+                          ? '#DC2626'
+                          : isSel
+                          ? '#0284C7'
+                          : isHumanized
+                          ? '#1E293B'
+                          : preset.stroke;
                         const corners: { id: RoomCorner; cx: number; cy: number; cursor: string }[] = [
                           { id: 'nw', cx: x, cy: y, cursor: 'nwse-resize' },
                           { id: 'ne', cx: x + rw, cy: y, cursor: 'nesw-resize' },
@@ -2248,7 +2532,8 @@ export function SmartPlanModule({
                               height={rh}
                               fill={fill}
                               stroke={stroke}
-                              strokeWidth={isEraseHover || isSel ? 3.5 : 2.5}
+                              strokeWidth={isEraseHover || isSel ? Math.max(wallThick, 3.5) + 1.5 : isHumanized ? wallThick : 2.5}
+                              strokeLinejoin="miter"
                               strokeDasharray={allSelected && !isEraseHover ? '6 3' : undefined}
                               className={
                                 tool === 'eraser'
@@ -2342,8 +2627,8 @@ export function SmartPlanModule({
                             x2={w.x2}
                             y2={w.y2}
                             stroke={isEraseHover ? '#DC2626' : isSel ? '#0284C7' : '#1E293B'}
-                            strokeWidth={isEraseHover || isSel ? 5.5 : 4.2}
-                            strokeLinecap="round"
+                            strokeWidth={isEraseHover || isSel ? Math.max(wallThick, 4.2) + 1.5 : wallThick}
+                            strokeLinecap={isHumanized ? 'square' : 'round'}
                             pointerEvents="none"
                           />
                           {selectedWallId === w.id && !allSelected ? (
@@ -2387,6 +2672,51 @@ export function SmartPlanModule({
                       );
                     })
                   : null}
+
+                {/* 2D Architecture & Furniture Props Layer (above floors/walls, below cables & cameras) */}
+                {showProps && propsList.length > 0 ? (
+                  <g>
+                    {propsList.map((prop) => {
+                      const isSel = selectedPropId === prop.id || allSelected;
+                      const isEraseHover = tool === 'eraser' && hoveredEraseKey === `prop:${prop.id}`;
+                      return (
+                        <g
+                          key={prop.id}
+                          transform={`translate(${prop.x}, ${prop.y})`}
+                          className={
+                            tool === 'eraser'
+                              ? 'cursor-crosshair'
+                              : tool === 'select'
+                              ? 'cursor-move'
+                              : undefined
+                          }
+                          onPointerEnter={() => {
+                            if (tool === 'eraser') {
+                              if (eraserStrokeActiveRef.current) eraseElement('prop', prop.id);
+                              else setHoveredEraseKey(`prop:${prop.id}`);
+                            }
+                          }}
+                          onPointerLeave={() => {
+                            if (hoveredEraseKey === `prop:${prop.id}`) setHoveredEraseKey(null);
+                          }}
+                          onPointerDown={(e) => handlePropPointerDown(e, prop)}
+                        >
+                          <FloorPropSvg
+                            prop={prop}
+                            pxPerM={pxPerM}
+                            selected={isSel}
+                            eraseHover={isEraseHover}
+                          />
+                        </g>
+                      );
+                    })}
+                  </g>
+                ) : null}
+
+                {/* Automatic Architectural Room Dimensions */}
+                {fp.layers.walls && showDims ? (
+                  <RoomDimensionsSvg walls={fp.walls} mPerPx={mPerPx} wallThicknessPx={wallThick} />
+                ) : null}
 
                 {/* Draft wall/room preview with live meter dimensions */}
                 {draftStart && cursorPt && (tool === 'wall' || tool === 'room') ? (
@@ -2549,6 +2879,7 @@ export function SmartPlanModule({
                               setSelectedNodeId(null);
                               setSelectedWallId(null);
                               setSelectedTextId(null);
+                              setSelectedPropId(null);
                               setAllSelected(false);
                             }
                           }}
@@ -2649,7 +2980,7 @@ export function SmartPlanModule({
                   );
                 })}
 
-                {/* Elevated Room Labels Layer (always above walls/icons and offset clear of cameras like CAM-01) */}
+                {/* Elevated Room Labels Layer (centered uppercase frosted labels in humanized mode) */}
                 {fp.layers.walls && fp.layers.labels
                   ? fp.walls
                       .filter((w) => w.kind === 'room' && w.label)
@@ -2657,7 +2988,51 @@ export function SmartPlanModule({
                         const x = Math.min(w.x1, w.x2);
                         const y = Math.min(w.y1, w.y2);
                         const rw = Math.abs(w.x2 - w.x1);
-                        const labelText = w.label || '';
+                        const rh = Math.abs(w.y2 - w.y1);
+                        const rawLabel = w.label || '';
+                        const labelText = isHumanized ? rawLabel.toUpperCase() : rawLabel;
+
+                        if (isHumanized) {
+                          const fontSize = rw < 90 ? 8.2 : rw < 140 ? 9.5 : 10.5;
+                          const charW = fontSize * 0.62;
+                          const pillW = Math.min(Math.max(54, labelText.length * charW + 16), Math.max(48, rw - 12));
+                          let cx = x + rw / 2;
+                          let cy = y + rh / 2;
+                          const blocking = fp.nodes.find(
+                            (n) => Math.abs(n.x - cx) < pillW / 2 + 18 && Math.abs(n.y - cy) < 22
+                          );
+                          if (blocking) {
+                            if (y + rh - (blocking.y + 30) > 20) cy = Math.min(y + rh - 18, blocking.y + 30);
+                            else if (blocking.y - 30 - y > 18) cy = Math.max(y + 18, blocking.y - 30);
+                          }
+                          return (
+                            <g key={`room-lbl-${w.id}`} pointerEvents="none">
+                              <rect
+                                x={cx - pillW / 2}
+                                y={cy - 9.5}
+                                width={pillW}
+                                height={18}
+                                rx="3.5"
+                                fill="rgba(255,255,255,0.88)"
+                                stroke="rgba(30,41,59,0.22)"
+                                strokeWidth="0.7"
+                              />
+                              <text
+                                x={cx}
+                                y={cy + 2.5}
+                                textAnchor="middle"
+                                fontSize={fontSize}
+                                fontWeight="700"
+                                letterSpacing="0.04em"
+                                fill="#0F172A"
+                                fontFamily="Public Sans, sans-serif"
+                              >
+                                {labelText}
+                              </text>
+                            </g>
+                          );
+                        }
+
                         const approxW = Math.min(Math.max(96, labelText.length * 6.9 + 18), Math.max(96, rw - 24));
                         let lx = x + 16;
                         let ly = y + 24;
@@ -2870,7 +3245,123 @@ export function SmartPlanModule({
 
         {/* Right contextual inspector panel */}
         <div className={`bg-white border border-slate-200 rounded-lg p-4 space-y-5 overflow-y-auto ${isFullscreen ? 'min-h-0 h-full' : 'max-h-[720px]'}`}>
-          {selectedNode ? (
+          {selectedProp ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <div>
+                  <div className="font-mono text-xs font-bold text-[#0284C7]">OBJETO 2D</div>
+                  <h3 className="font-display text-sm font-bold text-[#0B1B34]">
+                    {getSymbolCatalogItem(selectedProp.kind).label}
+                  </h3>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={handleDuplicateSelected}
+                    className="text-slate-600 hover:text-[#0B1B34] p-1 cursor-pointer"
+                    title="Duplicar (Ctrl+D)"
+                  >
+                    <Copy className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={handleDeleteSelected}
+                    className="text-red-600 hover:text-red-800 p-1 cursor-pointer"
+                    title="Excluir (Del)"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-center rounded-lg border border-slate-200 bg-slate-50 py-3">
+                <SymbolPreviewSvg kind={selectedProp.kind} />
+              </div>
+
+              <label className="block text-xs">
+                <span className="text-slate-600 font-medium">Identificação (opcional)</span>
+                <input
+                  className={`${inputCls} mt-1`}
+                  value={selectedProp.label || ''}
+                  onChange={(e) => updateSelectedProp({ label: e.target.value })}
+                  placeholder={getSymbolCatalogItem(selectedProp.kind).label}
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block text-xs">
+                  <span className="text-slate-600 font-medium">Largura (m)</span>
+                  <input
+                    type="number"
+                    step={0.1}
+                    min={0.25}
+                    max={15}
+                    className={`${inputCls} font-mono mt-1`}
+                    value={Number(selectedProp.widthM.toFixed(2))}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v >= 0.25 && v <= 15) updateSelectedProp({ widthM: v });
+                    }}
+                  />
+                </label>
+                <label className="block text-xs">
+                  <span className="text-slate-600 font-medium">Profund. (m)</span>
+                  <input
+                    type="number"
+                    step={0.1}
+                    min={0.15}
+                    max={15}
+                    className={`${inputCls} font-mono mt-1`}
+                    value={Number(selectedProp.heightM.toFixed(2))}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v >= 0.15 && v <= 15) updateSelectedProp({ heightM: v });
+                    }}
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-1.5 text-xs">
+                <span className="flex items-center justify-between text-slate-600 font-medium">
+                  <span>Rotação</span>
+                  <span className="font-mono">{selectedProp.rotationDeg || 0}°</span>
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={359}
+                  step={5}
+                  value={selectedProp.rotationDeg || 0}
+                  onChange={(e) => updateSelectedProp({ rotationDeg: Number(e.target.value) })}
+                  className="w-full"
+                />
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => updateSelectedProp({ rotationDeg: ((selectedProp.rotationDeg || 0) + 90) % 360 })}
+                    className={`${btnSecondaryCls} justify-center py-1.5 text-[11px]`}
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                    Girar +90°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateSelectedProp({ flipX: !selectedProp.flipX })}
+                    className={`inline-flex items-center justify-center gap-1 rounded-md border py-1.5 text-[11px] font-semibold cursor-pointer ${
+                      selectedProp.flipX
+                        ? 'bg-[#0B1B34] text-white border-[#0B1B34]'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <FlipHorizontal2 className="w-3.5 h-3.5" />
+                    Espelhar
+                  </button>
+                </div>
+              </div>
+
+              <button className={`${btnSecondaryCls} w-full`} onClick={() => setSelectedPropId(null)}>
+                Voltar à Biblioteca / Planta
+              </button>
+            </div>
+          ) : selectedNode ? (
             <div className="space-y-3">
               <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                 <div>
@@ -3281,7 +3772,11 @@ export function SmartPlanModule({
                       onChange={(e) => {
                         const rt = e.target.value as FloorRoomType;
                         const preset = getRoomPreset(rt);
-                        updateSelectedWall({ roomType: rt, color: preset.color });
+                        updateSelectedWall({
+                          roomType: rt,
+                          color: preset.color,
+                          floorTexture: inferFloorTexture(rt),
+                        });
                       }}
                     >
                       {ROOM_PRESETS.map((p) => (
@@ -3289,8 +3784,22 @@ export function SmartPlanModule({
                       ))}
                     </select>
                   </label>
+                  <label className="block text-xs">
+                    <span className="text-slate-600 font-medium">Textura do Piso (Humanizado)</span>
+                    <select
+                      className={`${inputCls} mt-1`}
+                      value={selectedWall.floorTexture || inferFloorTexture(selectedWall.roomType)}
+                      onChange={(e) =>
+                        updateSelectedWall({ floorTexture: e.target.value as FloorTextureType })
+                      }
+                    >
+                      {FLOOR_TEXTURES.map((t) => (
+                        <option key={t.id} value={t.id}>{t.label}</option>
+                      ))}
+                    </select>
+                  </label>
                   <div>
-                    <span className="block text-xs text-slate-600 font-medium mb-1.5">Cor do Piso</span>
+                    <span className="block text-xs text-slate-600 font-medium mb-1.5">Cor do Piso (Técnico)</span>
                     <div className="flex flex-wrap gap-1.5">
                       {ROOM_PRESETS.map((p) => (
                         <button
@@ -3502,6 +4011,102 @@ export function SmartPlanModule({
             </div>
           ) : (
             <>
+              {/* Clean 2-tab switcher: Planta | Portas & Móveis */}
+              <div className="grid grid-cols-2 rounded-md border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setRightPanelTab('plan')}
+                  className={`py-1.5 rounded font-semibold cursor-pointer transition-colors ${
+                    rightPanelTab === 'plan'
+                      ? 'bg-[#0B1B34] text-white shadow-xs'
+                      : 'text-slate-600 hover:text-[#0B1B34]'
+                  }`}
+                >
+                  Planta
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRightPanelTab('library')}
+                  className={`py-1.5 rounded font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                    rightPanelTab === 'library'
+                      ? 'bg-[#0B1B34] text-white shadow-xs'
+                      : 'text-slate-600 hover:text-[#0B1B34]'
+                  }`}
+                >
+                  <Armchair className="w-3.5 h-3.5" />
+                  Portas & Móveis
+                </button>
+              </div>
+
+              {rightPanelTab === 'library' ? (
+                <div className="space-y-4">
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Clique em qualquer item para inserir na planta atual. Depois arraste, gire ou espelhe livremente.
+                  </p>
+
+                  {/* Portas & Janelas */}
+                  <div className="space-y-2">
+                    <h4 className="text-[11px] font-bold uppercase tracking-wide text-[#0B1B34]">
+                      Portas & Janelas
+                    </h4>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {SYMBOL_CATALOG.filter((s) => s.category === 'arquitetura').map((item) => (
+                        <button
+                          key={item.kind}
+                          type="button"
+                          onClick={() => handleAddProp(item.kind)}
+                          className="flex flex-col items-center justify-center rounded-md border border-slate-200 bg-slate-50/70 hover:bg-sky-50 hover:border-[#0284C7] p-2 text-center transition-colors cursor-pointer"
+                        >
+                          <SymbolPreviewSvg kind={item.kind} />
+                          <span className="text-[10.5px] font-semibold text-slate-700 mt-1 leading-tight">
+                            {item.label}
+                          </span>
+                          <span className="text-[9.5px] font-mono text-slate-400">
+                            {formatNumberBR(item.defaultWidthM, 1)} m
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Móveis & Objetos 2D */}
+                  <div className="space-y-2">
+                    <h4 className="text-[11px] font-bold uppercase tracking-wide text-[#0B1B34]">
+                      Móveis & Objetos 2D
+                    </h4>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {SYMBOL_CATALOG.filter((s) => s.category === 'moveis').map((item) => (
+                        <button
+                          key={item.kind}
+                          type="button"
+                          onClick={() => handleAddProp(item.kind)}
+                          className="flex flex-col items-center justify-center rounded-md border border-slate-200 bg-slate-50/70 hover:bg-sky-50 hover:border-[#0284C7] p-2 text-center transition-colors cursor-pointer"
+                        >
+                          <SymbolPreviewSvg kind={item.kind} />
+                          <span className="text-[10.5px] font-semibold text-slate-700 mt-1 leading-tight">
+                            {item.label}
+                          </span>
+                          <span className="text-[9.5px] font-mono text-slate-400">
+                            {formatNumberBR(item.defaultWidthM, 1)} × {formatNumberBR(item.defaultHeightM, 1)} m
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-slate-100 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => setWizardOpen(true)}
+                      className={`${btnSecondaryCls} w-full justify-center text-xs`}
+                    >
+                      <Building2 className="w-3.5 h-3.5 text-[#0284C7]" />
+                      Assistente por Medidas
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
               {/* Floor Plan Dimensions Control */}
               <div className="space-y-2">
                 <h3 className="font-display text-sm font-bold text-[#0B1B34]">Dimensões da Planta (m)</h3>
@@ -3809,16 +4414,45 @@ export function SmartPlanModule({
               </div>
 
               {/* Layers */}
-              <div className="border-t border-slate-100 pt-4">
-                <h3 className="font-display text-sm font-bold text-[#0B1B34] mb-2 flex items-center gap-1.5">
+              <div className="border-t border-slate-100 pt-4 space-y-3">
+                <h3 className="font-display text-sm font-bold text-[#0B1B34] flex items-center gap-1.5">
                   <Layers className="w-4 h-4 text-[#0284C7]" />
                   Camadas Independentes
                 </h3>
+
+                {isHumanized ? (
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-600 font-medium">Espessura da parede</span>
+                    <div className="inline-flex rounded border border-slate-200 overflow-hidden text-[10.5px]">
+                      {(
+                        [
+                          ['Fina', 4],
+                          ['Média', 6],
+                          ['Grossa', 9],
+                        ] as [string, number][]
+                      ).map(([lbl, px]) => (
+                        <button
+                          key={lbl}
+                          type="button"
+                          onClick={() => emitFloorPlan({ ...fp, wallThicknessPx: px })}
+                          className={`px-2 py-1 font-semibold border-l first:border-l-0 border-slate-200 cursor-pointer ${
+                            wallThick === px ? 'bg-[#0B1B34] text-white' : 'bg-white text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="grid grid-cols-2 gap-1.5 text-xs">
                   {(
                     [
                       ['background', 'Planta Fundo'],
                       ['walls', 'Paredes'],
+                      ['props', 'Portas & Móveis'],
+                      ['dimensions', 'Cotas (m)'],
                       ['cameras', 'Câmeras'],
                       ['cables', 'Cabeamento'],
                       ['infra', 'Infra / Pontos'],
@@ -3829,7 +4463,7 @@ export function SmartPlanModule({
                     <label key={k} className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={fp.layers[k]}
+                        checked={k === 'props' || k === 'dimensions' ? (fp.layers[k] ?? true) : fp.layers[k]}
                         onChange={() => toggleLayer(k)}
                         className="rounded border-slate-300 text-[#0284C7]"
                       />
@@ -3872,6 +4506,8 @@ export function SmartPlanModule({
                   </span>
                 </div>
               </div>
+                </>
+              )}
             </>
           )}
         </div>
@@ -4052,6 +4688,15 @@ export function SmartPlanModule({
           </div>
         </div>
       ) : null}
+
+      {/* In-app modal: Gerador de Planta Humanizada por Medidas */}
+      <FloorPlanWizardModal
+        open={wizardOpen}
+        activeSheetName={activeSheet.name}
+        hasExistingContent={hasExistingContent}
+        onClose={() => setWizardOpen(false)}
+        onGenerate={(result) => void handleGenerateWizardPlan(result)}
+      />
     </div>
   );
 }

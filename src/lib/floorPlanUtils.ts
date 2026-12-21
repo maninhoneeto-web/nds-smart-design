@@ -41,11 +41,15 @@ export function extractSheetFromState(
     fovMode: fp.fovMode,
     legendVisible: fp.legendVisible,
     legendPosition: fp.legendPosition,
+    renderStyle: fp.renderStyle,
+    wallThicknessPx: fp.wallThicknessPx,
+    showDimensions: fp.showDimensions,
     backgroundFileName: fp.backgroundFileName,
     walls: fp.walls || [],
     nodes: fp.nodes || [],
     cables: fp.cables || [],
     texts: fp.texts || [],
+    props: fp.props || [],
     layers: fp.layers || {
       background: true,
       walls: true,
@@ -55,6 +59,8 @@ export function extractSheetFromState(
       infra: true,
       grid: true,
       labels: true,
+      props: true,
+      dimensions: true,
     },
   };
 }
@@ -91,11 +97,15 @@ export function buildFloorPlanStateFromSheets(
     fovMode: active.fovMode,
     legendVisible: active.legendVisible,
     legendPosition: active.legendPosition,
+    renderStyle: active.renderStyle,
+    wallThicknessPx: active.wallThicknessPx,
+    showDimensions: active.showDimensions,
     backgroundFileName: active.backgroundFileName,
     walls: active.walls,
     nodes: active.nodes,
     cables: active.cables,
     texts: active.texts,
+    props: active.props || [],
     layers: active.layers,
     sheets: safeSheets,
     activeSheetId: active.id,
@@ -129,10 +139,14 @@ export function makeBlankSheet(id: string, name: string, width = 1100, height = 
     fovMode: 'selected',
     legendVisible: true,
     legendPosition: 'bottom-left',
+    renderStyle: 'technical',
+    wallThicknessPx: 6,
+    showDimensions: false,
     walls: [],
     nodes: [],
     cables: [],
     texts: [],
+    props: [],
     layers: {
       background: true,
       walls: true,
@@ -142,17 +156,20 @@ export function makeBlankSheet(id: string, name: string, width = 1100, height = 
       infra: true,
       grid: true,
       labels: true,
+      props: true,
+      dimensions: true,
     },
   };
 }
 
 export function hasFloorPlanSheetContent(sheet: FloorPlanSheet, bgDataUrl?: string | null): boolean {
-  return (
-    Boolean(bgDataUrl) ||
-    (sheet.walls && sheet.walls.length > 0) ||
-    (sheet.nodes && sheet.nodes.length > 0) ||
-    (sheet.cables && sheet.cables.length > 0) ||
-    (sheet.texts && sheet.texts.length > 0)
+  return Boolean(
+    bgDataUrl ||
+      (sheet.walls && sheet.walls.length > 0) ||
+      (sheet.nodes && sheet.nodes.length > 0) ||
+      (sheet.cables && sheet.cables.length > 0) ||
+      (sheet.texts && sheet.texts.length > 0) ||
+      (sheet.props && sheet.props.length > 0)
   );
 }
 
@@ -166,12 +183,13 @@ export function hasFloorPlanContent(
       hasFloorPlanSheetContent(s, sheetBgMap ? sheetBgMap[s.id] : idx === 0 ? bgDataUrl : null)
     );
   }
-  return (
-    Boolean(bgDataUrl) ||
-    (fp.walls && fp.walls.length > 0) ||
-    (fp.nodes && fp.nodes.length > 0) ||
-    (fp.cables && fp.cables.length > 0) ||
-    (fp.texts && fp.texts.length > 0)
+  return Boolean(
+    bgDataUrl ||
+      (fp.walls && fp.walls.length > 0) ||
+      (fp.nodes && fp.nodes.length > 0) ||
+      (fp.cables && fp.cables.length > 0) ||
+      (fp.texts && fp.texts.length > 0) ||
+      (fp.props && fp.props.length > 0)
   );
 }
 

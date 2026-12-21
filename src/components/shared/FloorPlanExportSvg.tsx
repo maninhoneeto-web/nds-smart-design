@@ -8,12 +8,23 @@ import {
 } from '../../lib/floorPlanUtils';
 import { formatNumberBR } from '../../lib/formatters';
 import type { FloorPlanSheet, ProjectRecord } from '../../types/project';
-import { DEFAULT_ICON_SCALE, FloorPlanMarkerSvg, LegendMiniIcon } from './FloorPlanMarkerSvg';
+import {
+  DEFAULT_ICON_SCALE,
+  FloorPlanMarkerSvg,
+  LegendMiniIcon,
+} from './FloorPlanMarkerSvg';
+import {
+  FloorPropSvg,
+  FloorTextureDefs,
+  RoomDimensionsSvg,
+  getFloorTexturePatternId,
+  inferFloorTexture,
+} from './FloorPlanArchitecturalSvg';
 
 /**
  * Clean, print-grade SVG renderer for the floor plan used offscreen by the PDF Export Center.
  * Uses the exact same crisp SVG vector markers (Bullet, Dome, PTZ, RJ45, Electrical, Switch,
- * Rack, NVR) and optional photo markers as the interactive Smart Plan canvas.
+ * Rack, NVR) and humanized 2D textures/furniture as the interactive Smart Plan canvas.
  */
 export function FloorPlanExportSvg({
   project,
@@ -30,12 +41,19 @@ export function FloorPlanExportSvg({
   const uid = (sheet?.id || 'main').replace(/[^a-zA-Z0-9_-]/g, '');
   const gridPatternId = `exp-fp-grid-${uid}`;
   const clipPlanId = `exp-plan-clip-${uid}`;
+  const texPrefix = `exp-${uid}`;
   const mPerPx = fp.scaleMetersPerPx && fp.scaleMetersPerPx > 0 ? fp.scaleMetersPerPx : 0.04;
+  const pxPerM = 1 / mPerPx;
   const slackPercent = Math.max(0, project.cabling.slackPercent || 0);
   const slackFactor = 1 + slackPercent / 100;
   const iconScale = fp.iconScale ?? DEFAULT_ICON_SCALE;
   const fovMode = fp.fovMode ?? 'selected';
   const showAllFovInPrint = fp.layers.fov && fp.layers.cameras && fovMode === 'all';
+  const isHumanized = fp.renderStyle === 'humanized';
+  const wallThick = fp.wallThicknessPx ?? (isHumanized ? 6 : 4);
+  const showProps = (fp.layers.props ?? true) && isHumanized;
+  const showDims = Boolean(fp.showDimensions) && (fp.layers.dimensions ?? true);
+  const propsList = fp.props || [];
 
   const wallSegs = getWallSegments(fp.walls);
   const camNodes = fp.nodes.filter((n) => n.type === 'camera');
@@ -74,13 +92,14 @@ export function FloorPlanExportSvg({
             d={`M ${fp.gridSizePx || 20} 0 L 0 0 0 ${fp.gridSizePx || 20}`}
             fill="none"
             stroke="#CBD5E1"
-            strokeOpacity={bgDataUrl ? 0.35 : 0.7}
+            strokeOpacity={bgDataUrl ? 0.28 : isHumanized ? 0.28 : 0.7}
             strokeWidth="0.7"
           />
         </pattern>
         <clipPath id={clipPlanId}>
           <rect x="0" y="0" width={fp.width} height={fp.height} />
         </clipPath>
+        <FloorTextureDefs prefix={texPrefix} />
       </defs>
 
       <rect x="0" y="0" width={fp.width} height={totalH} fill="#FFFFFF" />
@@ -114,7 +133,13 @@ export function FloorPlanExportSvg({
           const rw = Math.abs(w.x2 - w.x1);
           const rh = Math.abs(w.y2 - w.y1);
           const preset = getRoomPreset(w.roomType);
-          const fill = bgDataUrl ? 'rgba(241,245,249,0.18)' : w.color || preset.color;
+          const tex = w.floorTexture || inferFloorTexture(w.roomType);
+          const fill = bgDataUrl
+            ? 'rgba(241,245,249,0.18)'
+            : isHumanized
+            ? `url(#${getFloorTexturePatternId(texPrefix, tex)})`
+            : w.color || preset.color;
+          const roomStroke = isHumanized ? '#1E293B' : preset.stroke;
           return (
             <g key={w.id}>
               <rect
@@ -123,17 +148,18 @@ export function FloorPlanExportSvg({
                 width={rw}
                 height={rh}
                 fill={fill}
-                stroke={preset.stroke}
-                strokeWidth="2.2"
+                stroke={roomStroke}
+                strokeWidth={isHumanized ? wallThick : 2.2}
+                strokeLinejoin="miter"
               />
-              {rw >= 65 && rh >= 40 ? (
+              {!showDims && rw >= 65 && rh >= 40 ? (
                 <text
                   x={x + rw / 2}
                   y={y + rh - 9}
                   textAnchor="middle"
                   fontSize="9.5"
                   fontWeight="600"
-                  fill="#475569"
+                  fill={isHumanized && tex === 'asfalto' ? '#F8FAFC' : '#475569'}
                   fontFamily="IBM Plex Mono, monospace"
                 >
                   {formatNumberBR(rw * mPerPx, 1)} × {formatNumberBR(rh * mPerPx, 1)} m
@@ -153,9 +179,9 @@ export function FloorPlanExportSvg({
               y1={w.y1}
               x2={w.x2}
               y2={w.y2}
-              stroke="#0F172A"
-              strokeWidth="4"
-              strokeLinecap="round"
+              stroke={isHumanized ? '#1E293B' : '#0F172A'}
+              strokeWidth={wallThick}
+              strokeLinecap={isHumanized ? 'square' : 'round'}
             />
             {segLenM >= 1.5 ? (
               <g transform={`translate(${mx}, ${my - 8})`}>
@@ -175,6 +201,22 @@ export function FloorPlanExportSvg({
           </g>
         );
       })}
+
+      {/* 2D Architecture & Furniture Props Layer (above floors/walls, below cables & cameras) */}
+      {showProps && propsList.length > 0 ? (
+        <g>
+          {propsList.map((prop) => (
+            <g key={prop.id} transform={`translate(${prop.x}, ${prop.y})`}>
+              <FloorPropSvg prop={prop} pxPerM={pxPerM} />
+            </g>
+          ))}
+        </g>
+      ) : null}
+
+      {/* Automatic Architectural Room Dimensions */}
+      {showDims ? (
+        <RoomDimensionsSvg walls={fp.walls} mPerPx={mPerPx} wallThicknessPx={wallThick} />
+      ) : null}
 
       {/* Camera FOV Cones (subtle, clipped strictly inside plan bounds, shown when mode is 'all') */}
       {showAllFovInPrint ? (
@@ -266,7 +308,51 @@ export function FloorPlanExportSvg({
           const x = Math.min(w.x1, w.x2);
           const y = Math.min(w.y1, w.y2);
           const rw = Math.abs(w.x2 - w.x1);
-          const labelText = w.label || '';
+          const rh = Math.abs(w.y2 - w.y1);
+          const rawLabel = w.label || '';
+          const labelText = isHumanized ? rawLabel.toUpperCase() : rawLabel;
+
+          if (isHumanized) {
+            const fontSize = rw < 90 ? 8 : rw < 140 ? 9.5 : 10.5;
+            const charW = fontSize * 0.62;
+            const pillW = Math.min(Math.max(52, labelText.length * charW + 14), Math.max(46, rw - 12));
+            let cx = x + rw / 2;
+            let cy = y + rh / 2;
+            const blocking = fp.nodes.find(
+              (n) => Math.abs(n.x - cx) < pillW / 2 + 18 && Math.abs(n.y - cy) < 22
+            );
+            if (blocking) {
+              if (y + rh - (blocking.y + 30) > 20) cy = Math.min(y + rh - 18, blocking.y + 30);
+              else if (blocking.y - 30 - y > 18) cy = Math.max(y + 18, blocking.y - 30);
+            }
+            return (
+              <g key={`exp-lbl-${w.id}`}>
+                <rect
+                  x={cx - pillW / 2}
+                  y={cy - 9}
+                  width={pillW}
+                  height={17}
+                  rx="3"
+                  fill="rgba(255,255,255,0.88)"
+                  stroke="rgba(30,41,59,0.22)"
+                  strokeWidth="0.7"
+                />
+                <text
+                  x={cx}
+                  y={cy + 2.5}
+                  textAnchor="middle"
+                  fontSize={fontSize}
+                  fontWeight="700"
+                  letterSpacing="0.04em"
+                  fill="#0F172A"
+                  fontFamily="Public Sans, Helvetica, sans-serif"
+                >
+                  {labelText}
+                </text>
+              </g>
+            );
+          }
+
           const approxW = Math.min(Math.max(88, labelText.length * 6.5 + 16), Math.max(88, rw - 20));
           let lx = x + 14;
           let ly = y + 22;
