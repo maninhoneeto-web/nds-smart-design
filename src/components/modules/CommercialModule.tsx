@@ -3,15 +3,22 @@ import {
   BookmarkPlus,
   Building2,
   Calendar,
+  Check,
+  CheckCircle2,
   Columns2,
+  Copy,
+  CreditCard,
   Eye,
   FileDown,
   Globe,
   ImagePlus,
+  Layers,
   Mail,
   MapPin,
+  MessageCircle,
   Package,
   PenLine,
+  PenTool,
   Phone,
   Plus,
   RefreshCw,
@@ -29,10 +36,17 @@ import {
   type ProjectCalculations,
 } from '../../engine/calculations';
 import { makeId } from '../../engine/defaults';
+import {
+  buildPlanComparisonCards,
+  buildWhatsAppProposalMessage,
+  buildWhatsAppShareUrl,
+  computeFinancingSummary,
+} from '../../lib/commercialClosing';
 import { formatBRL, formatDateBR, formatNumberBR } from '../../lib/formatters';
 import { compressImageFileToDataUrl } from '../../lib/imageUtils';
 import type {
   CommercialConfig,
+  CommercialFinancingConfig,
   CommercialLineItem,
   CompanyProfile,
   PlanTier,
@@ -40,6 +54,7 @@ import type {
   ProjectRecord,
 } from '../../types/project';
 import { CompanyProfileForm } from '../shared/CompanyProfileForm';
+import { DigitalAcceptanceModal } from '../shared/DigitalAcceptanceModal';
 import {
   btnPrimaryCls,
   btnSecondaryCls,
@@ -127,6 +142,8 @@ export function CommercialModule({
   const [viewMode, setViewMode] = useState<'split' | 'editor' | 'preview'>('split');
   const [dateInput, setDateInput] = useState(() => isoToBrMask(comm.issueDate || project.projectDate));
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [acceptanceModalOpen, setAcceptanceModalOpen] = useState(false);
+  const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
 
   useEffect(() => {
     setDateInput(isoToBrMask(comm.issueDate || project.projectDate));
@@ -146,6 +163,60 @@ export function CommercialModule({
   const brandMain = companyProfile.tradeName?.trim() || 'NDS CFTV';
   const brandSub = companyProfile.brandSubtitle?.trim() || 'DIGITAL';
   const tagline = companyProfile.tagline?.trim() || 'Soluções de monitoramento de alta performance';
+
+  const fin = computeFinancingSummary(calc.commercial.finalPrice, comm);
+  const planCards = buildPlanComparisonCards(
+    calc.commercial.finalPrice,
+    comm.selectedPlan,
+    calc.cameras.totalCameras
+  );
+  const waMessage = buildWhatsAppProposalMessage({
+    project,
+    company: companyProfile,
+    finalPrice: calc.commercial.finalPrice,
+    cameraCount: calc.cameras.totalCameras,
+  });
+  const waUrl = buildWhatsAppShareUrl(comm.clientWhatsApp, waMessage);
+
+  const updateFinancing = (patch: Partial<CommercialFinancingConfig>) => {
+    onChangeCommercial({
+      ...comm,
+      financing: {
+        enabled: comm.financing?.enabled ?? false,
+        pixDiscountPercent: comm.financing?.pixDiscountPercent ?? 5,
+        downPaymentValue: comm.financing?.downPaymentValue ?? 0,
+        installments: comm.financing?.installments ?? 10,
+        monthlyInterestPercent: comm.financing?.monthlyInterestPercent ?? 0,
+        ...patch,
+      },
+    });
+  };
+
+  const handleCopyWhatsApp = async () => {
+    try {
+      await navigator.clipboard.writeText(waMessage);
+      setCopiedWhatsApp(true);
+      window.setTimeout(() => setCopiedWhatsApp(false), 2500);
+    } catch {
+      setCopiedWhatsApp(false);
+    }
+  };
+
+  const acceptance = comm.acceptance;
+  const acceptanceDateLabel = acceptance?.acceptedAtIso
+    ? (() => {
+        const dt = new Date(acceptance.acceptedAtIso);
+        return Number.isNaN(dt.getTime())
+          ? ''
+          : dt.toLocaleString('pt-BR', {
+              day: '2-digit',
+              month: '2-digit',
+              year: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            });
+      })()
+    : '';
 
   const importFromBom = () => {
     const existingMap = new Map<string, CommercialLineItem>();
@@ -289,6 +360,16 @@ export function CommercialModule({
                 <span className="hidden sm:inline">Prévia</span>
               </button>
             </div>
+            <a
+              href={waUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 text-xs font-semibold transition-colors shadow-xs"
+              title="Abrir resumo da proposta pronto no WhatsApp"
+            >
+              <MessageCircle className="w-4 h-4" />
+              WhatsApp
+            </a>
             <button className={btnSecondaryCls} onClick={onSaveProposalHistory}>
               <Save className="w-4 h-4" />
               Salvar Histórico
@@ -417,6 +498,59 @@ export function CommercialModule({
                           onChange={(e) => onChangeProjectInfo({ projectTitle: e.target.value })}
                         />
                       </Field>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Field label="WhatsApp do Cliente (com DDD)">
+                        <input
+                          className={`${inputCls} font-mono text-xs`}
+                          value={comm.clientWhatsApp || ''}
+                          placeholder="Ex.: (11) 99999-9999"
+                          onChange={(e) => onChangeCommercial({ ...comm, clientWhatsApp: e.target.value })}
+                        />
+                      </Field>
+                    </div>
+                  </div>
+
+                  {/* Quick WhatsApp Share Card */}
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5 space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+                          <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                          Envio Rápido pelo WhatsApp
+                        </div>
+                        <p className="text-[11px] text-emerald-800/90 mt-0.5">
+                          Mensagem pronta com REF, escopo, valor de venda e condições (sem custos internos).
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-xs font-semibold transition-colors"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        Abrir WhatsApp
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyWhatsApp()}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-white hover:bg-emerald-100/70 text-emerald-900 px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        {copiedWhatsApp ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            Mensagem copiada!
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Copiar Mensagem
+                          </>
+                        )}
+                      </button>
                     </div>
                   </div>
 
@@ -615,6 +749,154 @@ export function CommercialModule({
                       placeholder="Exclusões de infraestrutura civil, horário de acesso, observações gerais."
                     />
                   </Field>
+
+                  {/* 3-Plan Comparison Toggle */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-start gap-2">
+                      <Layers className="w-4 h-4 text-[#EA580C] shrink-0 mt-0.5" />
+                      <div>
+                        <div className="text-xs font-bold text-[#0B1B34]">Comparativo de 3 Planos na Proposta</div>
+                        <p className="text-[11px] text-slate-500">
+                          Exibe Essencial, Profissional e Projeto + Implantação na prévia e no PDF.
+                        </p>
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(comm.showPlanComparison)}
+                      onChange={(e) =>
+                        onChangeCommercial({ ...comm, showPlanComparison: e.target.checked })
+                      }
+                      className="rounded border-slate-300 text-[#EA580C] h-4 w-4 cursor-pointer shrink-0"
+                    />
+                  </div>
+
+                  {/* Financing / Installments & PIX Simulation */}
+                  <div className="rounded-xl border border-sky-200 bg-sky-50/40 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-start gap-2">
+                        <CreditCard className="w-4 h-4 text-[#0284C7] shrink-0 mt-0.5" />
+                        <div>
+                          <div className="text-xs font-bold text-[#0B1B34]">
+                            Simulação de Pagamento / Parcelamento
+                          </div>
+                          <p className="text-[11px] text-slate-600">
+                            Destaque desconto à vista no PIX e parcelas direto na proposta e no PDF.
+                          </p>
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={fin.enabled}
+                        onChange={(e) => updateFinancing({ enabled: e.target.checked })}
+                        className="rounded border-slate-300 text-[#0284C7] h-4 w-4 cursor-pointer shrink-0"
+                      />
+                    </div>
+
+                    {fin.enabled ? (
+                      <div className="space-y-3 pt-1 border-t border-sky-200/70">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <Field label="Desconto à vista PIX (%)">
+                            <input
+                              type="number"
+                              min={0}
+                              max={40}
+                              step={0.5}
+                              className={`${inputCls} font-mono text-xs bg-white`}
+                              value={comm.financing?.pixDiscountPercent ?? 5}
+                              onChange={(e) =>
+                                updateFinancing({
+                                  pixDiscountPercent: Math.min(40, Math.max(0, Number(e.target.value) || 0)),
+                                })
+                              }
+                            />
+                          </Field>
+                          <Field label="Entrada opcional (R$)">
+                            <input
+                              type="number"
+                              min={0}
+                              step={50}
+                              className={`${inputCls} font-mono text-xs bg-white`}
+                              value={comm.financing?.downPaymentValue ?? 0}
+                              onChange={(e) =>
+                                updateFinancing({
+                                  downPaymentValue: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                            />
+                          </Field>
+                          <Field label="Parcelas">
+                            <input
+                              type="number"
+                              min={1}
+                              max={24}
+                              step={1}
+                              className={`${inputCls} font-mono text-xs bg-white`}
+                              value={fin.installments}
+                              onChange={(e) =>
+                                updateFinancing({
+                                  installments: Math.min(24, Math.max(1, Math.round(Number(e.target.value) || 1))),
+                                })
+                              }
+                            />
+                          </Field>
+                          <Field label="Juros (% a.m.)">
+                            <input
+                              type="number"
+                              min={0}
+                              max={15}
+                              step={0.1}
+                              className={`${inputCls} font-mono text-xs bg-white`}
+                              value={comm.financing?.monthlyInterestPercent ?? 0}
+                              onChange={(e) =>
+                                updateFinancing({
+                                  monthlyInterestPercent: Math.min(15, Math.max(0, Number(e.target.value) || 0)),
+                                })
+                              }
+                            />
+                          </Field>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-semibold text-slate-500 mr-1">Atalhos:</span>
+                          {[1, 3, 6, 10, 12].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => updateFinancing({ installments: n })}
+                              className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border cursor-pointer ${
+                                fin.installments === n
+                                  ? 'bg-[#0B1B34] text-white border-[#0B1B34]'
+                                  : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              {n}×
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="rounded-lg bg-white border border-sky-200 p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          {fin.pixDiscountPercent > 0 ? (
+                            <span className="text-emerald-800 font-semibold">
+                              PIX ({formatNumberBR(fin.pixDiscountPercent, 1)}% desc.):{' '}
+                              <strong className="font-mono">{formatBRL(fin.pixValue)}</strong>
+                            </span>
+                          ) : null}
+                          <span className="text-[#0B1B34] font-semibold">
+                            {fin.downPayment > 0 ? `Entrada ${formatBRL(fin.downPayment)} + ` : ''}
+                            <strong className="font-mono">
+                              {fin.installments}× de {formatBRL(fin.installmentValue)}
+                            </strong>
+                            <span className="text-slate-500 font-normal">
+                              {fin.monthlyInterestPercent > 0
+                                ? ` (${formatNumberBR(fin.monthlyInterestPercent, 2)}% a.m.)`
+                                : ' sem juros'}
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
               ) : null}
 
@@ -1129,7 +1411,82 @@ export function CommercialModule({
                     {formatBRL(calc.commercial.finalPrice)}
                   </div>
                 </div>
+
+                {/* PIX & Installments highlight */}
+                {fin.enabled && (fin.pixDiscountPercent > 0 || fin.installments > 1) ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    {fin.pixDiscountPercent > 0 ? (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase text-emerald-800">
+                          À vista PIX (-{formatNumberBR(fin.pixDiscountPercent, 1)}%)
+                        </span>
+                        <span className="font-mono text-xs font-extrabold text-emerald-900 whitespace-nowrap">
+                          {formatBRL(fin.pixValue)}
+                        </span>
+                      </div>
+                    ) : null}
+                    {fin.installments > 1 ? (
+                      <div className="rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase text-sky-900">
+                          {fin.downPayment > 0 ? `Entr. ${formatBRL(fin.downPayment)} + ` : ''}
+                          {fin.installments}×
+                          {fin.monthlyInterestPercent > 0 ? '' : ' s/ juros'}
+                        </span>
+                        <span className="font-mono text-xs font-extrabold text-[#0B1B34] whitespace-nowrap">
+                          {formatBRL(fin.installmentValue)}/mês
+                        </span>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
+
+              {/* 3-Plan Comparison Cards */}
+              {comm.showPlanComparison ? (
+                <div className="space-y-2 border-t border-slate-200 pt-3.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Comparativo de Modalidades
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {planCards.map((card) => (
+                      <div
+                        key={card.id}
+                        className={`rounded-xl border p-2.5 space-y-1.5 ${
+                          card.highlighted
+                            ? 'border-[#EA580C] bg-orange-50/50 ring-1 ring-[#EA580C]/60'
+                            : 'border-slate-200 bg-slate-50/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            className={`text-[9px] font-extrabold uppercase tracking-wide ${
+                              card.highlighted ? 'text-[#EA580C]' : 'text-slate-500'
+                            }`}
+                          >
+                            {card.badge}
+                          </span>
+                          {card.highlighted ? (
+                            <span className="text-[8px] font-bold uppercase bg-[#EA580C] text-white px-1.5 py-0.5 rounded">
+                              Selecionado
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="font-display text-[11px] font-bold text-[#0B1B34] leading-tight">
+                          {card.name}
+                        </div>
+                        <div className="font-mono text-xs font-extrabold text-[#0B1B34]">
+                          {formatBRL(card.price)}
+                        </div>
+                        <ul className="space-y-0.5 text-[9.5px] text-slate-600 leading-snug">
+                          {card.bullets.map((b) => (
+                            <li key={b}>• {b}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
 
               {/* Conditions & Terms */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[10.5px] border-t border-slate-200 pt-3.5">
@@ -1158,20 +1515,62 @@ export function CommercialModule({
               </div>
 
               {/* Signature Boxes */}
-              <div className="grid grid-cols-2 gap-5 pt-6 border-t border-slate-100">
-                <div className="text-center">
-                  <div className="border-b border-slate-400 h-9 mb-1.5" />
-                  <div className="text-[10px] font-bold text-[#0B1B34]">Assinatura do Cliente</div>
-                  <div className="text-[9px] text-slate-500 truncate">
-                    {project.clientName || project.companyName || 'Aceite da proposta'}
+              <div className="space-y-2.5 pt-5 border-t border-slate-100">
+                <div className="grid grid-cols-2 gap-5">
+                  <div className="text-center">
+                    <div className="border-b border-slate-400 h-12 mb-1.5 flex items-end justify-center pb-1">
+                      {acceptance?.signatureDataUrl ? (
+                        <img
+                          src={acceptance.signatureDataUrl}
+                          alt={`Assinatura de ${acceptance.signerName}`}
+                          className="max-h-11 max-w-full object-contain"
+                        />
+                      ) : acceptance ? (
+                        <div className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[9.5px] font-bold text-emerald-800">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Aceite Digital Registrado
+                        </div>
+                      ) : null}
+                    </div>
+                    <div className="text-[10px] font-bold text-[#0B1B34]">Assinatura do Cliente</div>
+                    <div className="text-[9px] text-slate-500 truncate">
+                      {acceptance
+                        ? `${acceptance.signerName}${acceptance.signerDocument ? ` · ${acceptance.signerDocument}` : ''}`
+                        : project.clientName || project.companyName || 'Aceite da proposta'}
+                    </div>
+                    {acceptanceDateLabel ? (
+                      <div className="text-[8.5px] text-emerald-700 font-mono mt-0.5">
+                        Aprovado em {acceptanceDateLabel}
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="text-center">
+                    <div className="border-b border-slate-400 h-12 mb-1.5" />
+                    <div className="text-[10px] font-bold text-[#0B1B34]">Assinatura da Empresa</div>
+                    <div className="text-[9px] text-slate-500 truncate">
+                      {companyProfile.technicalLead || project.technicalLead || brandMain}
+                    </div>
                   </div>
                 </div>
-                <div className="text-center">
-                  <div className="border-b border-slate-400 h-9 mb-1.5" />
-                  <div className="text-[10px] font-bold text-[#0B1B34]">Assinatura da Empresa</div>
-                  <div className="text-[9px] text-slate-500 truncate">
-                    {companyProfile.technicalLead || project.technicalLead || brandMain}
-                  </div>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setAcceptanceModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-[#0B1B34] px-2.5 py-1 text-[10.5px] font-semibold transition-colors cursor-pointer"
+                  >
+                    <PenTool className="w-3 h-3 text-[#EA580C]" />
+                    {acceptance ? 'Atualizar Aceite Digital' : 'Registrar Aceite Digital'}
+                  </button>
+                  {acceptance ? (
+                    <button
+                      type="button"
+                      onClick={() => onChangeCommercial({ ...comm, acceptance: undefined })}
+                      className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-600 hover:text-red-700 px-2 py-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Remover aceite
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
@@ -1183,6 +1582,14 @@ export function CommercialModule({
           </div>
         ) : null}
       </div>
+
+      <DigitalAcceptanceModal
+        open={acceptanceModalOpen}
+        defaultSignerName={project.clientName || project.companyName || ''}
+        existing={acceptance}
+        onClose={() => setAcceptanceModalOpen(false)}
+        onSave={(nextAcceptance) => onChangeCommercial({ ...comm, acceptance: nextAcceptance })}
+      />
     </div>
   );
 }

@@ -89,6 +89,7 @@ import {
   getFloorTexturePatternId,
   getSymbolCatalogItem,
   inferFloorTexture,
+  snapOpeningToNearestWall,
 } from '../shared/FloorPlanArchitecturalSvg';
 import {
   DEFAULT_ICON_SCALE,
@@ -376,6 +377,7 @@ export function SmartPlanModule({
   } | null>(null);
   const dragTextRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
   const dragPropRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
+  const resizePropRef = useRef<{ id: string; corner: 'nw' | 'ne' | 'sw' | 'se'; orig: FloorProp } | null>(null);
   const panStartRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
 
   // Pending camera from tray to place on click
@@ -904,16 +906,36 @@ export function SmartPlanModule({
 
   const wallSegs = useMemo(() => getWallSegments(fp.walls), [fp.walls]);
 
+  const legendVisible = fp.legendVisible ?? true;
+  const legendPos: FloorLegendPosition = fp.legendPosition ?? 'bottom-left';
+  const legendAtTop = legendVisible && (legendPos === 'top-left' || legendPos === 'top-right');
+  const legendAtBottom = legendVisible && (legendPos === 'bottom-left' || legendPos === 'bottom-right');
+  const canvasPadX = 28;
+  const canvasPadTop = legendAtTop ? 104 : 26;
+  const canvasPadBottom = legendAtBottom ? 106 : 26;
+  const svgVbX = -canvasPadX;
+  const svgVbY = -canvasPadTop;
+  const svgVbW = fp.width + canvasPadX * 2;
+  const svgVbH = fp.height + canvasPadTop + canvasPadBottom;
+
   const clientToSvg = (clientX: number, clientY: number): Pt => {
     const svg = svgRef.current;
     if (!svg) return { x: 0, y: 0 };
+    const ctm = svg.getScreenCTM();
+    if (ctm) {
+      const pt = svg.createSVGPoint();
+      pt.x = clientX;
+      pt.y = clientY;
+      const transformed = pt.matrixTransform(ctm.inverse());
+      return { x: transformed.x, y: transformed.y };
+    }
     const rect = svg.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
-    const scaleX = fp.width / rect.width;
-    const scaleY = fp.height / rect.height;
+    const scaleX = svgVbW / rect.width;
+    const scaleY = svgVbH / rect.height;
     return {
-      x: (clientX - rect.left) * scaleX,
-      y: (clientY - rect.top) * scaleY,
+      x: svgVbX + (clientX - rect.left) * scaleX,
+      y: svgVbY + (clientY - rect.top) * scaleY,
     };
   };
 
@@ -1585,13 +1607,41 @@ export function SmartPlanModule({
       return;
     }
 
+    if (resizePropRef.current) {
+      const { id, orig } = resizePropRef.current;
+      dragMovedRef.current = true;
+      const rad = -((orig.rotationDeg || 0) * Math.PI) / 180;
+      const dx = raw.x - orig.x;
+      const dy = raw.y - orig.y;
+      const localX = dx * Math.cos(rad) - dy * Math.sin(rad);
+      const localY = dx * Math.sin(rad) + dy * Math.cos(rad);
+      const safePxPerM = Math.max(1, pxPerM);
+      const nextW = Math.min(15, Math.max(0.3, Math.round(((Math.abs(localX) * 2) / safePxPerM) * 20) / 20));
+      const nextH = Math.min(15, Math.max(0.15, Math.round(((Math.abs(localY) * 2) / safePxPerM) * 20) / 20));
+      emitFloorPlan({
+        ...fp,
+        props: (fp.props || []).map((p) => (p.id === id ? { ...p, widthM: nextW, heightM: nextH } : p)),
+      });
+      return;
+    }
+
     if (dragPropRef.current) {
       const { id, offsetX, offsetY } = dragPropRef.current;
       dragMovedRef.current = true;
       const target = snap({ x: raw.x - offsetX, y: raw.y - offsetY });
+      const activeProp = (fp.props || []).find((p) => p.id === id);
+      const snappedOpening = activeProp
+        ? snapOpeningToNearestWall(target.x, target.y, activeProp.kind, activeProp.rotationDeg || 0, fp.walls, 22)
+        : null;
       emitFloorPlan({
         ...fp,
-        props: (fp.props || []).map((p) => (p.id === id ? { ...p, x: target.x, y: target.y } : p)),
+        props: (fp.props || []).map((p) =>
+          p.id === id
+            ? snappedOpening?.snapped
+              ? { ...p, x: snappedOpening.x, y: snappedOpening.y, rotationDeg: snappedOpening.rotationDeg }
+              : { ...p, x: target.x, y: target.y }
+            : p
+        ),
       });
     }
   };
@@ -1616,6 +1666,7 @@ export function SmartPlanModule({
     dragWallRef.current = null;
     dragTextRef.current = null;
     dragPropRef.current = null;
+    resizePropRef.current = null;
     panStartRef.current = null;
   };
 
@@ -1936,12 +1987,12 @@ export function SmartPlanModule({
       className={
         isFullscreen
           ? 'fixed inset-0 z-50 bg-[#F4F6FA] p-3 flex flex-col gap-3 overflow-hidden'
-          : 'space-y-3'
+          : 'space-y-3 min-w-0 max-w-full overflow-x-clip'
       }
     >
       {/* Top workflow bar */}
-      <div className="bg-white border border-slate-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+      <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] min-w-0">
           <span className="font-display text-sm font-bold text-[#0B1B34]">NDS Smart Plan</span>
           <span className="text-slate-300 hidden sm:inline">|</span>
           <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">1.</strong> Planta/Escala</span>
@@ -1952,7 +2003,7 @@ export function SmartPlanModule({
           <span className="text-slate-300">→</span>
           <span className="text-slate-600 whitespace-nowrap"><strong className="text-[#0284C7]">4.</strong> PDF</span>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
           <button
             className="inline-flex items-center gap-1.5 rounded-md bg-[#0284C7] hover:bg-[#0369A1] text-white px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
             onClick={() => setWizardOpen(true)}
@@ -2164,9 +2215,18 @@ export function SmartPlanModule({
       </div>
 
       {statusNotice ? (
-        <div className="bg-[#0B1B34] text-white text-xs px-4 py-2 rounded-md flex items-center justify-between shrink-0">
-          <span>{statusNotice}</span>
-          <button className="text-sky-300 hover:text-white cursor-pointer" onClick={() => setStatusNotice(null)}>Fechar</button>
+        <div
+          role="status"
+          className="fixed top-4 right-4 z-[60] max-w-sm bg-[#0B1B34] text-white text-xs px-4 py-2.5 rounded-lg shadow-xl border border-sky-400/30 flex items-center gap-3"
+        >
+          <span className="leading-snug">{statusNotice}</span>
+          <button
+            type="button"
+            className="text-sky-300 hover:text-white text-[11px] font-semibold shrink-0 cursor-pointer"
+            onClick={() => setStatusNotice(null)}
+          >
+            Fechar
+          </button>
         </div>
       ) : null}
 
@@ -2180,7 +2240,7 @@ export function SmartPlanModule({
       ) : null}
 
       {/* Main 3-column interactive workspace */}
-      <div className={`grid grid-cols-1 xl:grid-cols-[72px_1fr_312px] gap-3 items-stretch ${isFullscreen ? 'flex-1 min-h-0' : ''}`}>
+      <div className={`grid grid-cols-1 xl:grid-cols-[72px_minmax(0,1fr)_312px] gap-3 items-stretch min-w-0 ${isFullscreen ? 'flex-1 min-h-0' : ''}`}>
         {/* Left compact toolbar */}
         <div className="bg-white border border-slate-200 rounded-lg p-1.5 flex xl:flex-col gap-1 overflow-x-auto xl:overflow-y-auto">
           {tools.map((t) => {
@@ -2210,10 +2270,10 @@ export function SmartPlanModule({
         </div>
 
         {/* Center interactive floor plan canvas */}
-        <div className={`bg-white border border-slate-200 rounded-lg flex flex-col overflow-hidden ${isFullscreen ? 'min-h-0 h-full' : 'min-h-[580px]'}`}>
+        <div className={`bg-white border border-slate-200 rounded-lg flex flex-col overflow-hidden min-w-0 ${isFullscreen ? 'min-h-0 h-full' : 'min-h-[580px]'}`}>
           {/* Sub-bar with controls */}
-          <div className="px-3 py-2 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-            <div className="text-slate-600 flex flex-wrap items-center gap-2 min-w-0">
+          <div className="px-2.5 py-1.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-1.5 text-xs shrink-0 min-w-0">
+            <div className="text-slate-600 flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
               {tool === 'scale' && (
                 <span>
                   Clique em <strong>2 pontos</strong> com distância conhecida ({scalePoints.length}/2).
@@ -2322,7 +2382,7 @@ export function SmartPlanModule({
               {tool === 'pan' && <span>Arraste para navegar pela planta.</span>}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1 shrink-0">
+            <div className="flex flex-wrap items-center gap-1 min-w-0 max-w-full">
               <button
                 onClick={handleUndo}
                 disabled={undoStack.length === 0}
@@ -2410,7 +2470,7 @@ export function SmartPlanModule({
               </button>
               <button
                 onClick={() => setIsFullscreen((v) => !v)}
-                className={`px-2 py-1 rounded border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                className={`px-2 py-1 rounded border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
                   isFullscreen ? 'bg-[#0B1B34] text-white border-[#0B1B34]' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                 }`}
                 title={isFullscreen ? 'Sair da tela cheia (Esc)' : 'Expandir editor em tela cheia'}
@@ -2446,7 +2506,7 @@ export function SmartPlanModule({
             >
               <svg
                 ref={svgRef}
-                viewBox={`0 0 ${fp.width} ${fp.height}`}
+                viewBox={`${svgVbX} ${svgVbY} ${svgVbW} ${svgVbH}`}
                 className={`w-full h-auto max-h-full bg-white shadow-sm border border-slate-300 select-none ${
                   tool === 'pan' || spacePressed
                     ? 'cursor-grab'
@@ -2490,6 +2550,7 @@ export function SmartPlanModule({
 
                 {/* Grid Layer */}
                 {fp.layers.grid ? <rect x="0" y="0" width={fp.width} height={fp.height} fill="url(#sp-grid)" /> : null}
+                <rect x="0" y="0" width={fp.width} height={fp.height} fill="none" stroke="#E2E8F0" strokeWidth="1" pointerEvents="none" />
 
                 {/* Walls & Rooms Layer */}
                 {fp.layers.walls
@@ -2707,6 +2768,40 @@ export function SmartPlanModule({
                             selected={isSel}
                             eraseHover={isEraseHover}
                           />
+                          {selectedPropId === prop.id && !allSelected && tool === 'select' ? (() => {
+                            const pwHalf = Math.max(12, prop.widthM * pxPerM) / 2 + 4;
+                            const phHalf = Math.max(6, prop.heightM * pxPerM) / 2 + 4;
+                            const corners: { key: 'nw' | 'ne' | 'sw' | 'se'; cx: number; cy: number; cursor: string }[] = [
+                              { key: 'nw', cx: -pwHalf, cy: -phHalf, cursor: 'nwse-resize' },
+                              { key: 'ne', cx: pwHalf, cy: -phHalf, cursor: 'nesw-resize' },
+                              { key: 'sw', cx: -pwHalf, cy: phHalf, cursor: 'nesw-resize' },
+                              { key: 'se', cx: pwHalf, cy: phHalf, cursor: 'nwse-resize' },
+                            ];
+                            return (
+                              <g transform={`rotate(${prop.rotationDeg || 0})`}>
+                                {corners.map((c) => (
+                                  <rect
+                                    key={c.key}
+                                    x={c.cx - 4.5}
+                                    y={c.cy - 4.5}
+                                    width={9}
+                                    height={9}
+                                    rx="2"
+                                    fill="#FFFFFF"
+                                    stroke="#0284C7"
+                                    strokeWidth="1.8"
+                                    style={{ cursor: c.cursor }}
+                                    onPointerDown={(e) => {
+                                      e.stopPropagation();
+                                      beginDragSnapshot();
+                                      resizePropRef.current = { id: prop.id, corner: c.key, orig: prop };
+                                      (e.target as Element).closest('svg')?.setPointerCapture?.(e.pointerId);
+                                    }}
+                                  />
+                                ))}
+                              </g>
+                            );
+                          })() : null}
                         </g>
                       );
                     })}
@@ -3175,13 +3270,18 @@ export function SmartPlanModule({
                   </g>
                 ) : null}
 
-                {/* Automatic Technical Legend (exact matching icons, hideable & repositionable) */}
-                {(fp.legendVisible ?? true) ? (() => {
-                  const legW = 342;
+                {/* Automatic Technical Legend placed cleanly in reserved margin outside the floor plan */}
+                {legendVisible ? (() => {
+                  const legW = Math.min(fp.width, 356);
                   const legH = 82;
-                  const pos: FloorLegendPosition = fp.legendPosition ?? 'bottom-left';
-                  const lx = pos === 'bottom-right' || pos === 'top-right' ? Math.max(12, fp.width - legW - 14) : 14;
-                  const ly = pos === 'bottom-left' || pos === 'bottom-right' ? Math.max(12, fp.height - legH - 14) : 14;
+                  const lx =
+                    legendPos === 'bottom-right' || legendPos === 'top-right'
+                      ? Math.max(0, fp.width - legW)
+                      : 0;
+                  const ly =
+                    legendPos === 'bottom-left' || legendPos === 'bottom-right'
+                      ? fp.height + 14
+                      : -legH - 12;
                   const bulletC = camNodes.filter((n) => !n.cameraType || n.cameraType === 'Bullet' || n.cameraType === 'LPR' || n.cameraType === 'Turret' || n.cameraType === 'Panorâmica').length;
                   const domeC = camNodes.filter((n) => n.cameraType === 'Dome').length;
                   const ptzC = camNodes.filter((n) => n.cameraType === 'PTZ').length;

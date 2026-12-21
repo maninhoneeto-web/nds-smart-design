@@ -64,6 +64,8 @@ export const SYMBOL_CATALOG: FloorSymbolCatalogItem[] = [
   { kind: 'door', category: 'arquitetura', label: 'Porta (90°)', defaultWidthM: 0.9, defaultHeightM: 0.9 },
   { kind: 'door_double', category: 'arquitetura', label: 'Porta Dupla', defaultWidthM: 1.6, defaultHeightM: 0.85 },
   { kind: 'window', category: 'arquitetura', label: 'Janela', defaultWidthM: 1.5, defaultHeightM: 0.25 },
+  { kind: 'gate', category: 'arquitetura', label: 'Portão', defaultWidthM: 3.2, defaultHeightM: 0.35 },
+  { kind: 'stairs', category: 'arquitetura', label: 'Escada', defaultWidthM: 1.2, defaultHeightM: 2.8 },
   // Móveis & Objetos 2D
   { kind: 'desk_chair', category: 'moveis', label: 'Mesa + Cadeira', defaultWidthM: 1.4, defaultHeightM: 1.1 },
   { kind: 'meeting_table', category: 'moveis', label: 'Mesa de Reunião', defaultWidthM: 2.6, defaultHeightM: 1.5 },
@@ -73,6 +75,8 @@ export const SYMBOL_CATALOG: FloorSymbolCatalogItem[] = [
   { kind: 'sink', category: 'moveis', label: 'Pia / Bancada', defaultWidthM: 0.8, defaultHeightM: 0.5 },
   { kind: 'car', category: 'moveis', label: 'Carro', defaultWidthM: 4.3, defaultHeightM: 1.85 },
   { kind: 'shelf', category: 'moveis', label: 'Prateleira / Gôndola', defaultWidthM: 2.4, defaultHeightM: 0.7 },
+  { kind: 'tree', category: 'moveis', label: 'Árvore / Vegetação', defaultWidthM: 1.8, defaultHeightM: 1.8 },
+  { kind: 'rack_2d', category: 'moveis', label: 'Rack / Servidor', defaultWidthM: 0.8, defaultHeightM: 0.8 },
 ];
 
 export function getSymbolCatalogItem(kind: FloorSymbolKind): FloorSymbolCatalogItem {
@@ -228,6 +232,44 @@ export function FloorPropArtwork({
           <line x1={-hw} y1={h * 0.14} x2={hw} y2={h * 0.14} stroke="#0369A1" strokeWidth="1.1" />
           <rect x={-hw} y={-hh} width={3.2} height={h} fill="#1E293B" />
           <rect x={hw - 3.2} y={-hh} width={3.2} height={h} fill="#1E293B" />
+        </g>
+      );
+    }
+
+    case 'gate': {
+      // Sliding driveway gate with tracks & direction arrow
+      const slats = Math.max(4, Math.round(w / 10));
+      return (
+        <g>
+          <rect x={-hw} y={-hh} width={w} height={h} fill="#FFFFFF" stroke="none" />
+          <line x1={-hw} y1={-h * 0.28} x2={hw} y2={-h * 0.28} stroke="#64748B" strokeWidth="0.9" strokeDasharray="3 2" />
+          <line x1={-hw} y1={h * 0.28} x2={hw} y2={h * 0.28} stroke="#64748B" strokeWidth="0.9" strokeDasharray="3 2" />
+          <rect x={-hw + 2} y={-h * 0.22} width={w - 4} height={h * 0.44} fill="#94A3B8" stroke="#1E293B" strokeWidth="1.1" />
+          {Array.from({ length: slats }, (_, i) => {
+            const x = -hw + 2 + ((i + 1) * (w - 4)) / (slats + 1);
+            return <line key={i} x1={x} y1={-h * 0.22} x2={x} y2={h * 0.22} stroke="#334155" strokeWidth="0.7" />;
+          })}
+          {/* End pillars */}
+          <rect x={-hw} y={-hh} width={4.5} height={h} fill="#0F172A" />
+          <rect x={hw - 4.5} y={-hh} width={4.5} height={h} fill="#0F172A" />
+        </g>
+      );
+    }
+
+    case 'stairs': {
+      const steps = Math.max(6, Math.round(h / Math.max(7, w * 0.24)));
+      const stepH = h / steps;
+      return (
+        <g>
+          <rect x={-hw} y={-hh} width={w} height={h} fill="#F8FAFC" stroke="#1E293B" strokeWidth="1.3" />
+          {Array.from({ length: steps - 1 }, (_, i) => {
+            const y = -hh + (i + 1) * stepH;
+            return <line key={i} x1={-hw} y1={y} x2={hw} y2={y} stroke="#475569" strokeWidth="0.95" />;
+          })}
+          {/* Center direction arrow (bottom -> top) */}
+          <line x1="0" y1={hh - stepH * 0.7} x2="0" y2={-hh + stepH * 0.7} stroke="#0284C7" strokeWidth="1.4" />
+          <path d={`M ${-Math.min(6, w * 0.14)} ${-hh + stepH * 1.4} L 0 ${-hh + stepH * 0.55} L ${Math.min(6, w * 0.14)} ${-hh + stepH * 1.4}`} fill="none" stroke="#0284C7" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="0" cy={hh - stepH * 0.65} r={Math.max(1.8, Math.min(3, w * 0.06))} fill="#0284C7" />
         </g>
       );
     }
@@ -414,7 +456,92 @@ export function FloorPropArtwork({
         </g>
       );
     }
+
+    case 'tree': {
+      const r = Math.min(w, h) * 0.46;
+      return (
+        <g>
+          <circle cx={r * 0.1} cy={r * 0.14} r={r} fill="rgba(15,23,42,0.16)" />
+          <circle cx="0" cy="0" r={r} fill="#4D9A55" stroke="#2D6A35" strokeWidth="1.1" />
+          <circle cx={-r * 0.25} cy={-r * 0.2} r={r * 0.56} fill="#6BB66B" fillOpacity="0.85" />
+          <circle cx={r * 0.22} cy={-r * 0.22} r={r * 0.48} fill="#7EC87A" fillOpacity="0.8" />
+          <circle cx={r * 0.1} cy={r * 0.24} r={r * 0.5} fill="#5AA85F" fillOpacity="0.75" />
+          <circle cx="0" cy="0" r={Math.max(2, r * 0.16)} fill="#78350F" fillOpacity="0.75" />
+        </g>
+      );
+    }
+
+    case 'rack_2d': {
+      return (
+        <g>
+          <rect x={-hw} y={-hh} width={w} height={h} rx="2" fill="#0F172A" stroke="#0284C7" strokeWidth="1.4" />
+          <rect x={-hw + 2.5} y={-hh + 2.5} width={w - 5} height={h - 5} rx="1" fill="#1E293B" stroke="#334155" strokeWidth="0.8" />
+          {/* Rack front ventilation bars + LED */}
+          <line x1={-hw + 5} y1={-h * 0.18} x2={hw - 5} y2={-h * 0.18} stroke="#64748B" strokeWidth="1.1" />
+          <line x1={-hw + 5} y1={0} x2={hw - 5} y2={0} stroke="#64748B" strokeWidth="1.1" />
+          <line x1={-hw + 5} y1={h * 0.18} x2={hw - 5} y2={h * 0.18} stroke="#64748B" strokeWidth="1.1" />
+          <circle cx={hw - 6} cy={hh - 5.5} r="1.6" fill="#22C55E" />
+          <circle cx={hw - 10.5} cy={hh - 5.5} r="1.6" fill="#38BDF8" />
+        </g>
+      );
+    }
   }
+}
+
+/**
+ * Automatically snaps doors, double doors, windows, and gates onto the nearest room edge
+ * or single wall segment, aligning their rotation angle cleanly to the wall.
+ */
+export function snapOpeningToNearestWall(
+  x: number,
+  y: number,
+  kind: FloorSymbolKind,
+  currentRotationDeg: number,
+  walls: FloorWall[],
+  maxDistPx = 22
+): { x: number; y: number; rotationDeg: number; snapped: boolean } {
+  const isOpening = kind === 'door' || kind === 'door_double' || kind === 'window' || kind === 'gate';
+  if (!isOpening || walls.length === 0) {
+    return { x, y, rotationDeg: currentRotationDeg, snapped: false };
+  }
+
+  const segs: { x1: number; y1: number; x2: number; y2: number }[] = [];
+  walls.forEach((w) => {
+    if (w.kind === 'wall') {
+      segs.push({ x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2 });
+    } else {
+      const minX = Math.min(w.x1, w.x2);
+      const maxX = Math.max(w.x1, w.x2);
+      const minY = Math.min(w.y1, w.y2);
+      const maxY = Math.max(w.y1, w.y2);
+      segs.push({ x1: minX, y1: minY, x2: maxX, y2: minY });
+      segs.push({ x1: maxX, y1: minY, x2: maxX, y2: maxY });
+      segs.push({ x1: maxX, y1: maxY, x2: minX, y2: maxY });
+      segs.push({ x1: minX, y1: maxY, x2: minX, y2: minY });
+    }
+  });
+
+  let bestDist = maxDistPx;
+  let best: { x: number; y: number; rotationDeg: number } | null = null;
+
+  segs.forEach((s) => {
+    const vx = s.x2 - s.x1;
+    const vy = s.y2 - s.y1;
+    const lenSq = vx * vx + vy * vy;
+    if (lenSq < 1) return;
+    const t = Math.max(0, Math.min(1, ((x - s.x1) * vx + (y - s.y1) * vy) / lenSq));
+    const px = s.x1 + t * vx;
+    const py = s.y1 + t * vy;
+    const d = Math.hypot(x - px, y - py);
+    if (d < bestDist) {
+      bestDist = d;
+      const deg = Math.round((((Math.atan2(vy, vx) * 180) / Math.PI) % 360 + 360) % 360);
+      best = { x: px, y: py, rotationDeg: deg };
+    }
+  });
+
+  if (!best) return { x, y, rotationDeg: currentRotationDeg, snapped: false };
+  return { ...(best as { x: number; y: number; rotationDeg: number }), snapped: true };
 }
 
 export function FloorPropSvg({
@@ -482,7 +609,8 @@ export function RoomDimensionsSvg({
 }) {
   const rooms = walls.filter((w) => w.kind === 'room');
   if (rooms.length === 0) return null;
-  const off = Math.max(10, wallThicknessPx + 6);
+  const off = Math.max(15, wallThicknessPx + 10);
+  const innerOff = Math.max(12, wallThicknessPx / 2 + 10);
 
   return (
     <g pointerEvents="none">
@@ -491,23 +619,53 @@ export function RoomDimensionsSvg({
         const y = Math.min(r.y1, r.y2);
         const rw = Math.abs(r.x2 - r.x1);
         const rh = Math.abs(r.y2 - r.y1);
-        if (rw < 28 || rh < 28) return null;
+        if (rw < 30 || rh < 30) return null;
         const wText = `${formatNumberBR(rw * mPerPx, 2)}`;
         const hText = `${formatNumberBR(rh * mPerPx, 2)}`;
         const dimColor = '#334155';
 
+        // Check whether another room sits close to this room's right or top edge
+        const hasRightNeighbor = rooms.some((o) => {
+          if (o.id === r.id) return false;
+          const ox1 = Math.min(o.x1, o.x2);
+          const oy1 = Math.min(o.y1, o.y2);
+          const oy2 = Math.max(o.y1, o.y2);
+          const verticalOverlap = Math.min(y + rh, oy2) - Math.max(y, oy1) > 10;
+          return verticalOverlap && ox1 >= x + rw - 8 && ox1 <= x + rw + off + 14;
+        });
+        const hasTopNeighbor = rooms.some((o) => {
+          if (o.id === r.id) return false;
+          const ox1 = Math.min(o.x1, o.x2);
+          const ox2 = Math.max(o.x1, o.x2);
+          const oy2 = Math.max(o.y1, o.y2);
+          const horizontalOverlap = Math.min(x + rw, ox2) - Math.max(x, ox1) > 10;
+          return horizontalOverlap && oy2 <= y + 8 && oy2 >= y - off - 14;
+        });
+
+        const topY = hasTopNeighbor ? y + innerOff : y - off;
+        const rightX = hasRightNeighbor ? x + rw - innerOff : x + rw + off;
+
         return (
           <g key={`dim-${r.id}`}>
             {/* Top width dimension */}
-            <line x1={x} y1={y - off} x2={x + rw} y2={y - off} stroke={dimColor} strokeWidth="0.7" />
-            <line x1={x} y1={y - off - 3} x2={x} y2={y - off + 3} stroke={dimColor} strokeWidth="0.85" />
-            <line x1={x + rw} y1={y - off - 3} x2={x + rw} y2={y - off + 3} stroke={dimColor} strokeWidth="0.85" />
-            <rect x={x + rw / 2 - 16} y={y - off - 6.5} width="32" height="10" rx="1.5" fill="rgba(255,255,255,0.94)" />
+            <line x1={x + 4} y1={topY} x2={x + rw - 4} y2={topY} stroke={dimColor} strokeWidth="0.65" strokeOpacity="0.8" />
+            <line x1={x + 4} y1={topY - 2.8} x2={x + 4} y2={topY + 2.8} stroke={dimColor} strokeWidth="0.8" />
+            <line x1={x + rw - 4} y1={topY - 2.8} x2={x + rw - 4} y2={topY + 2.8} stroke={dimColor} strokeWidth="0.8" />
+            <rect
+              x={x + rw / 2 - 15}
+              y={topY - 5.5}
+              width="30"
+              height="10.5"
+              rx="2"
+              fill="rgba(255,255,255,0.96)"
+              stroke="#E2E8F0"
+              strokeWidth="0.6"
+            />
             <text
               x={x + rw / 2}
-              y={y - off + 1}
+              y={topY + 2.1}
               textAnchor="middle"
-              fontSize="7.4"
+              fontSize="6.9"
               fontWeight="700"
               fill="#0F172A"
               fontFamily="IBM Plex Mono, monospace"
@@ -515,16 +673,25 @@ export function RoomDimensionsSvg({
               {wText}
             </text>
 
-            {/* Right height dimension */}
-            <line x1={x + rw + off} y1={y} x2={x + rw + off} y2={y + rh} stroke={dimColor} strokeWidth="0.7" />
-            <line x1={x + rw + off - 3} y1={y} x2={x + rw + off + 3} y2={y} stroke={dimColor} strokeWidth="0.85" />
-            <line x1={x + rw + off - 3} y1={y + rh} x2={x + rw + off + 3} y2={y + rh} stroke={dimColor} strokeWidth="0.85" />
-            <g transform={`translate(${x + rw + off}, ${y + rh / 2}) rotate(90)`}>
-              <rect x="-16" y="-6.5" width="32" height="10" rx="1.5" fill="rgba(255,255,255,0.94)" />
+            {/* Right height dimension (shifted cleanly away from adjacent walls/door arcs) */}
+            <line x1={rightX} y1={y + 4} x2={rightX} y2={y + rh - 4} stroke={dimColor} strokeWidth="0.65" strokeOpacity="0.8" />
+            <line x1={rightX - 2.8} y1={y + 4} x2={rightX + 2.8} y2={y + 4} stroke={dimColor} strokeWidth="0.8" />
+            <line x1={rightX - 2.8} y1={y + rh - 4} x2={rightX + 2.8} y2={y + rh - 4} stroke={dimColor} strokeWidth="0.8" />
+            <g transform={`translate(${rightX}, ${y + rh / 2}) rotate(90)`}>
+              <rect
+                x="-15"
+                y="-5.5"
+                width="30"
+                height="10.5"
+                rx="2"
+                fill="rgba(255,255,255,0.96)"
+                stroke="#E2E8F0"
+                strokeWidth="0.6"
+              />
               <text
-                y="1"
+                y="2.1"
                 textAnchor="middle"
-                fontSize="7.4"
+                fontSize="6.9"
                 fontWeight="700"
                 fill="#0F172A"
                 fontFamily="IBM Plex Mono, monospace"

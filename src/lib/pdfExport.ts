@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { computeSaleUnitPrice, sanitizeBitrateMbps, type ProjectCalculations } from '../engine/calculations';
 import type { CompanyProfile, PlanTier, ProjectRecord } from '../types/project';
+import { buildPlanComparisonCards, computeFinancingSummary } from './commercialClosing';
 import { DEFAULT_COMPANY_PROFILE } from './companyStore';
 import {
   formatBRL,
@@ -337,6 +338,7 @@ function appendCommercialPages(
   company: CompanyProfile,
   logoImg: ResolvedPdfImage | null,
   itemImgs: (ResolvedPdfImage | null)[],
+  acceptanceImg: ResolvedPdfImage | null,
   startNewPage: boolean
 ) {
   if (startNewPage) doc.addPage('a4', 'portrait');
@@ -594,7 +596,84 @@ function appendCommercialPages(
   doc.setFontSize(7);
   doc.setTextColor(203, 213, 225);
   doc.text(`Validade: ${validityLabel}`, 98, y + 13.5);
-  y += 26;
+  y += 22;
+
+  // Financing / PIX & Installments highlight
+  const fin = computeFinancingSummary(calc.commercial.finalPrice, comm);
+  if (fin.enabled && (fin.pixDiscountPercent > 0 || fin.installments > 1)) {
+    const finParts: string[] = [];
+    if (fin.pixDiscountPercent > 0) {
+      finParts.push(
+        `PIX (${formatNumberBR(fin.pixDiscountPercent, 1)}% desc.): ${formatBRL(fin.pixValue)}`
+      );
+    }
+    if (fin.installments > 1) {
+      const interestTxt =
+        fin.monthlyInterestPercent > 0
+          ? ` (${formatNumberBR(fin.monthlyInterestPercent, 2)}% a.m.)`
+          : ' sem juros';
+      const downTxt = fin.downPayment > 0 ? `entrada ${formatBRL(fin.downPayment)} + ` : '';
+      finParts.push(`${downTxt}${fin.installments}× de ${formatBRL(fin.installmentValue)}${interestTxt}`);
+    }
+    doc.setFillColor(240, 249, 255);
+    doc.setDrawColor(186, 230, 253);
+    doc.roundedRect(92, y, pw - 106, 9.5, 1.8, 1.8, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(...NAVY);
+    doc.text(doc.splitTextToSize(finParts.join('  ·  '), pw - 112)[0] || '', pw - 17, y + 6, {
+      align: 'right',
+    });
+    y += 14;
+  } else {
+    y += 4;
+  }
+
+  // Optional 3-Plan Comparison Strip
+  if (comm.showPlanComparison) {
+    const cards = buildPlanComparisonCards(
+      calc.commercial.finalPrice,
+      comm.selectedPlan,
+      calc.cameras.totalCameras
+    );
+    const stripH = 33;
+    if (y + stripH + 6 > ph - 22) {
+      drawFooterLine(doc, company);
+      doc.addPage('a4', 'portrait');
+      y = 22;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...MUTED);
+    doc.text('COMPARATIVO DE MODALIDADES', 14, y);
+    y += 3;
+    const gap = 3.5;
+    const cardW = (pw - 28 - gap * 2) / 3;
+    cards.forEach((card, idx) => {
+      const cx = 14 + idx * (cardW + gap);
+      doc.setFillColor(card.highlighted ? 255 : 248, card.highlighted ? 247 : 250, card.highlighted ? 237 : 252);
+      doc.setDrawColor(card.highlighted ? ORANGE[0] : BORDER[0], card.highlighted ? ORANGE[1] : BORDER[1], card.highlighted ? ORANGE[2] : BORDER[2]);
+      doc.setLineWidth(card.highlighted ? 0.55 : 0.25);
+      doc.roundedRect(cx, y, cardW, 28, 2, 2, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.2);
+      doc.setTextColor(...(card.highlighted ? ORANGE : MUTED));
+      doc.text(card.badge.toUpperCase() + (card.highlighted ? '  •  SELECIONADO' : ''), cx + 3, y + 5);
+      doc.setFontSize(8);
+      doc.setTextColor(...NAVY);
+      doc.text(card.name, cx + 3, y + 9.5);
+      doc.setFontSize(9.5);
+      doc.text(formatBRL(card.price), cx + 3, y + 14.8);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.2);
+      doc.setTextColor(...SLATE_TEXT);
+      card.bullets.slice(0, 3).forEach((b, bIdx) => {
+        doc.text(doc.splitTextToSize(`• ${b}`, cardW - 6)[0] || '', cx + 3, y + 19.2 + bIdx * 3.1);
+      });
+    });
+    doc.setLineWidth(0.2);
+    y += 34;
+  }
 
   // Conditions, Deadlines, Warranty & Signatures (never split across pages)
   const notesLines = comm.notes ? doc.splitTextToSize(comm.notes, pw - 28) : [];
@@ -634,8 +713,26 @@ function appendCommercialPages(
   }
 
   // Signature Boxes
-  const sigY = Math.max(y + 8, ph - 50);
+  const acceptance = comm.acceptance;
+  const sigY = Math.max(y + 8, ph - 54);
   const boxW = (pw - 44) / 2;
+
+  if (acceptanceImg) {
+    try {
+      doc.addImage(acceptanceImg.dataUrl, acceptanceImg.format, 16 + (boxW - 42) / 2, sigY - 2, 42, 13, undefined, 'FAST');
+    } catch {
+      // Ignore broken signature image gracefully
+    }
+  } else if (acceptance) {
+    doc.setFillColor(236, 253, 245);
+    doc.setDrawColor(167, 243, 208);
+    doc.roundedRect(16 + (boxW - 48) / 2, sigY + 1.5, 48, 8.5, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
+    doc.setTextColor(...GREEN);
+    doc.text('ACEITE DIGITAL REGISTRADO', 16 + boxW / 2, sigY + 6.9, { align: 'center' });
+  }
+
   doc.setDrawColor(148, 163, 184);
   doc.line(16, sigY + 12, 16 + boxW, sigY + 12);
   doc.line(28 + boxW, sigY + 12, 28 + boxW * 2, sigY + 12);
@@ -649,7 +746,27 @@ function appendCommercialPages(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.2);
   doc.setTextColor(...MUTED);
-  doc.text(project.clientName || 'Aceite da proposta comercial', 16 + boxW / 2, sigY + 21.5, { align: 'center' });
+  const clientSigLabel = acceptance
+    ? `${acceptance.signerName}${acceptance.signerDocument ? ` · ${acceptance.signerDocument}` : ''}`
+    : project.clientName || 'Aceite da proposta comercial';
+  doc.text(clientSigLabel, 16 + boxW / 2, sigY + 21.5, { align: 'center' });
+  if (acceptance?.acceptedAtIso) {
+    const dt = new Date(acceptance.acceptedAtIso);
+    if (!Number.isNaN(dt.getTime())) {
+      const ts = dt.toLocaleString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      doc.setFontSize(6.5);
+      doc.setTextColor(...GREEN);
+      doc.text(`Aprovado em ${ts}`, 16 + boxW / 2, sigY + 25.5, { align: 'center' });
+    }
+  }
+  doc.setFontSize(7.2);
+  doc.setTextColor(...MUTED);
   doc.text(
     company.technicalLead || project.technicalLead || company.legalName || 'NDS CFTV Digital',
     28 + boxW * 1.5,
@@ -1063,12 +1180,13 @@ export async function exportCommercialProposalPdf(
 ): Promise<void> {
   const company = companyInput || DEFAULT_COMPANY_PROFILE;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const [logoImg, ...itemImgs] = await Promise.all([
+  const [logoImg, acceptanceImg, ...itemImgs] = await Promise.all([
     resolveImageForPdf(company.logoUrl),
+    resolveImageForPdf(project.commercial.acceptance?.signatureDataUrl),
     ...project.commercial.items.map((it) => resolveImageForPdf(it.photoUrl)),
   ]);
 
-  appendCommercialPages(doc, project, calc, company, logoImg, itemImgs, false);
+  appendCommercialPages(doc, project, calc, company, logoImg, itemImgs, acceptanceImg, false);
   stampUnifiedPageNumbers(doc, 1);
 
   doc.save(`Proposta Comercial - ${safeFileSlug(project.projectTitle)}.pdf`);
@@ -1150,9 +1268,12 @@ export async function exportUnifiedPdf({
     return { exportedFloorPlan: false, floorPlanCount: 0 };
   }
 
-  const [logoImg, topologyImg, rawPlanImgs, itemImgs] = await Promise.all([
+  const [logoImg, topologyImg, acceptanceImg, rawPlanImgs, itemImgs] = await Promise.all([
     resolveImageForPdf(company.logoUrl),
     sections.technical ? svgElementToPngDataUrl(topologySvgEl || null, 1500) : Promise.resolve(null),
+    sections.commercial
+      ? resolveImageForPdf(project.commercial.acceptance?.signatureDataUrl)
+      : Promise.resolve(null),
     includeFloorPlan
       ? Promise.all(entries.map((e) => svgElementToPngDataUrl(e.svgEl, 2200)))
       : Promise.resolve([]),
@@ -1184,7 +1305,7 @@ export async function exportUnifiedPdf({
   );
 
   if (sections.commercial) {
-    appendCommercialPages(doc, project, calc, company, logoImg, itemImgs, true);
+    appendCommercialPages(doc, project, calc, company, logoImg, itemImgs, acceptanceImg, true);
   }
 
   planPairs.forEach((p, idx) => {

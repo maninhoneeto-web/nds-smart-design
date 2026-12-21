@@ -134,6 +134,8 @@ export type FloorSymbolKind =
   | 'door'
   | 'door_double'
   | 'window'
+  | 'gate'
+  | 'stairs'
   | 'desk_chair'
   | 'meeting_table'
   | 'sofa'
@@ -141,7 +143,9 @@ export type FloorSymbolKind =
   | 'toilet'
   | 'sink'
   | 'car'
-  | 'shelf';
+  | 'shelf'
+  | 'tree'
+  | 'rack_2d';
 
 export interface FloorProp {
   id: string;
@@ -307,6 +311,22 @@ export interface CommercialLineItem {
   photoUrl?: string;
 }
 
+export interface CommercialFinancingConfig {
+  enabled?: boolean;
+  pixDiscountPercent?: number;
+  downPaymentValue?: number;
+  installments?: number;
+  monthlyInterestPercent?: number;
+}
+
+export interface CommercialAcceptance {
+  acceptedAtIso: string;
+  signerName: string;
+  signerDocument?: string;
+  signatureDataUrl?: string;
+  mode: 'signature' | 'text';
+}
+
 export interface CommercialConfig {
   selectedPlan: PlanTier;
   applyMaterialMargin?: boolean;
@@ -325,6 +345,10 @@ export interface CommercialConfig {
   laborCost: number;
   laborDuration?: string;
   laborDescription?: string;
+  clientWhatsApp?: string;
+  showPlanComparison?: boolean;
+  financing?: CommercialFinancingConfig;
+  acceptance?: CommercialAcceptance;
 }
 
 export interface PriceCatalogItem {
