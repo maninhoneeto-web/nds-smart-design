@@ -660,13 +660,25 @@ function appendCommercialPages(
   drawFooterLine(doc, company);
 }
 
+export interface FloorPlanPdfEntry {
+  name: string;
+  sheet: Pick<ProjectRecord['floorPlan'], 'nodes' | 'cables' | 'scaleMetersPerPx'>;
+  svgEl: SVGSVGElement | null;
+}
+
 function appendFloorPlanPage(
   doc: jsPDF,
   img: { dataUrl: string; width: number; height: number },
   project: ProjectRecord,
   company: CompanyProfile,
   format: 'a4' | 'a3',
-  startNewPage: boolean
+  startNewPage: boolean,
+  sheetMeta?: {
+    name?: string;
+    index?: number;
+    total?: number;
+    sheet?: Pick<ProjectRecord['floorPlan'], 'nodes' | 'cables' | 'scaleMetersPerPx'>;
+  }
 ) {
   const orientation: 'landscape' | 'portrait' = img.width >= img.height ? 'landscape' : 'portrait';
   if (startNewPage) {
@@ -697,8 +709,12 @@ function appendFloorPlanPage(
   doc.rect(margin, ty, pw - margin * 2, titleBarH, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text(`${company.tradeName?.trim() || 'NDS SMART PLAN'}  |  PLANTA BAIXA & LOCAÇÃO DE PONTOS`, margin + 6, ty + 8.5);
+  doc.setFontSize(10.5);
+  const pageLabel =
+    sheetMeta && sheetMeta.total && sheetMeta.total > 1
+      ? `PLANTA ${(sheetMeta.index ?? 0) + 1}/${sheetMeta.total}${sheetMeta.name ? ` — ${sheetMeta.name.toUpperCase()}` : ''}`
+      : `PLANTA BAIXA${sheetMeta?.name ? ` — ${sheetMeta.name.toUpperCase()}` : ' & LOCAÇÃO DE PONTOS'}`;
+  doc.text(`${company.tradeName?.trim() || 'NDS SMART PLAN'}  |  ${pageLabel}`, margin + 6, ty + 8.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(203, 213, 225);
@@ -711,9 +727,10 @@ function appendFloorPlanPage(
     ty + 15.5
   );
 
-  const camCount = project.floorPlan.nodes.filter((n) => n.type === 'camera').length;
-  const swCount = project.floorPlan.nodes.filter((n) => n.type === 'switch').length;
-  const cableTotal = project.floorPlan.cables.reduce((a, c) => a + c.estimatedLengthM, 0);
+  const fpRef = sheetMeta?.sheet || project.floorPlan;
+  const camCount = fpRef.nodes.filter((n) => n.type === 'camera').length;
+  const swCount = fpRef.nodes.filter((n) => n.type === 'switch').length;
+  const cableTotal = fpRef.cables.reduce((a, c) => a + c.estimatedLengthM, 0);
   if (orientation === 'landscape') {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
@@ -727,7 +744,7 @@ function appendFloorPlanPage(
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(203, 213, 225);
     doc.text(
-      `Escala: ${project.floorPlan.scaleMetersPerPx ? `${formatNumberBR(1 / project.floorPlan.scaleMetersPerPx, 1)} px = 1 m` : 'Não calibrada'}`,
+      `Escala: ${fpRef.scaleMetersPerPx ? `${formatNumberBR(1 / fpRef.scaleMetersPerPx, 1)} px = 1 m` : 'Não calibrada'}`,
       pw - margin - 6,
       ty + 15.5,
       { align: 'right' }
@@ -985,28 +1002,37 @@ export async function exportTechnicalReportPdf(
   calc: ProjectCalculations,
   topologySvgEl?: SVGSVGElement | null,
   companyInput?: CompanyProfile,
-  floorPlanSvgEl?: SVGSVGElement | null,
+  floorPlanEntries?: FloorPlanPdfEntry[] | SVGSVGElement | null,
   hasFloorPlan = false
-): Promise<{ exportedFloorPlan: boolean }> {
+): Promise<{ exportedFloorPlan: boolean; floorPlanCount: number }> {
   const company = companyInput || DEFAULT_COMPANY_PROFILE;
-  const includeFloorPlan = Boolean(hasFloorPlan && floorPlanSvgEl);
+  const entries: FloorPlanPdfEntry[] = Array.isArray(floorPlanEntries)
+    ? floorPlanEntries.filter((e) => Boolean(e.svgEl))
+    : hasFloorPlan && floorPlanEntries
+    ? [{ name: 'Planta Baixa', sheet: project.floorPlan, svgEl: floorPlanEntries }]
+    : [];
+
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const [logoImg, topologyImg, floorPlanImg] = await Promise.all([
+  const [logoImg, topologyImg, ...rawPlanImgs] = await Promise.all([
     resolveImageForPdf(company.logoUrl),
     svgElementToPngDataUrl(topologySvgEl || null, 1500),
-    includeFloorPlan ? svgElementToPngDataUrl(floorPlanSvgEl || null, 2200) : Promise.resolve(null),
+    ...entries.map((e) => svgElementToPngDataUrl(e.svgEl, 2200)),
   ]);
+  const planPairs = entries
+    .map((e, idx) => ({ entry: e, img: rawPlanImgs[idx] }))
+    .filter((p): p is { entry: FloorPlanPdfEntry; img: { dataUrl: string; width: number; height: number } } => Boolean(p.img));
 
-  const includedLabels = floorPlanImg
-    ? ['Planta Baixa', 'Dimensionamento', 'Topologia', 'Diagnóstico', 'Lista de Materiais']
-    : ['Dimensionamento', 'Topologia', 'Diagnóstico', 'Lista de Materiais'];
+  const includedLabels =
+    planPairs.length > 0
+      ? [planPairs.length > 1 ? `Plantas (${planPairs.length})` : 'Planta Baixa', 'Dimensionamento', 'Topologia', 'Diagnóstico', 'Lista de Materiais']
+      : ['Dimensionamento', 'Topologia', 'Diagnóstico', 'Lista de Materiais'];
 
   renderStandardCoverPage(
     doc,
     project,
     company,
     calc,
-    floorPlanImg
+    planPairs.length > 0
       ? 'Planta Baixa & Dimensionamento Técnico de CFTV IP'
       : 'Dimensionamento Técnico de CFTV IP e Rede Estruturada',
     includedLabels,
@@ -1014,17 +1040,20 @@ export async function exportTechnicalReportPdf(
     true
   );
 
-  let exportedFloorPlan = false;
-  if (floorPlanImg) {
-    appendFloorPlanPage(doc, floorPlanImg, project, company, 'a4', true);
-    exportedFloorPlan = true;
-  }
+  planPairs.forEach((p, idx) => {
+    appendFloorPlanPage(doc, p.img, project, company, 'a4', true, {
+      name: p.entry.name,
+      index: idx,
+      total: planPairs.length,
+      sheet: p.entry.sheet,
+    });
+  });
 
   appendTechnicalPages(doc, project, calc, company, topologyImg, true);
   stampUnifiedPageNumbers(doc, 2);
 
   doc.save(`Relatório Técnico - ${safeFileSlug(project.projectTitle)}.pdf`);
-  return { exportedFloorPlan };
+  return { exportedFloorPlan: planPairs.length > 0, floorPlanCount: planPairs.length };
 }
 
 export async function exportCommercialProposalPdf(
@@ -1046,18 +1075,37 @@ export async function exportCommercialProposalPdf(
 }
 
 export async function exportFloorPlanPdf(
-  svgEl: SVGSVGElement | null,
+  floorPlanInput: FloorPlanPdfEntry[] | SVGSVGElement | null,
   project: ProjectRecord,
   format: 'a4' | 'a3' = 'a4',
   companyInput?: CompanyProfile
 ): Promise<boolean> {
   const company = companyInput || DEFAULT_COMPANY_PROFILE;
-  const img = await svgElementToPngDataUrl(svgEl, format === 'a3' ? 2600 : 2200);
-  if (!img) return false;
+  const entries: FloorPlanPdfEntry[] = Array.isArray(floorPlanInput)
+    ? floorPlanInput.filter((e) => Boolean(e.svgEl))
+    : floorPlanInput
+    ? [{ name: 'Planta Baixa', sheet: project.floorPlan, svgEl: floorPlanInput }]
+    : [];
+  if (entries.length === 0) return false;
 
-  const orientation: 'landscape' | 'portrait' = img.width >= img.height ? 'landscape' : 'portrait';
-  const doc = new jsPDF({ orientation, unit: 'mm', format });
-  appendFloorPlanPage(doc, img, project, company, format, false);
+  const imgs = await Promise.all(
+    entries.map((e) => svgElementToPngDataUrl(e.svgEl, format === 'a3' ? 2600 : 2200))
+  );
+  const valid = entries
+    .map((e, idx) => ({ entry: e, img: imgs[idx] }))
+    .filter((p): p is { entry: FloorPlanPdfEntry; img: { dataUrl: string; width: number; height: number } } => Boolean(p.img));
+  if (valid.length === 0) return false;
+
+  const firstOrientation: 'landscape' | 'portrait' = valid[0].img.width >= valid[0].img.height ? 'landscape' : 'portrait';
+  const doc = new jsPDF({ orientation: firstOrientation, unit: 'mm', format });
+  valid.forEach((p, idx) => {
+    appendFloorPlanPage(doc, p.img, project, company, format, idx > 0, {
+      name: p.entry.name,
+      index: idx,
+      total: valid.length,
+      sheet: p.entry.sheet,
+    });
+  });
 
   doc.save(`Planta Baixa - ${safeFileSlug(project.projectTitle)}.pdf`);
   return true;
@@ -1068,6 +1116,7 @@ export async function exportUnifiedPdf({
   calc,
   company,
   sections,
+  floorPlanEntries,
   floorPlanSvgEl,
   topologySvgEl,
   hasFloorPlan,
@@ -1080,28 +1129,43 @@ export async function exportUnifiedPdf({
     floorPlan: boolean;
     technical: boolean;
   };
+  floorPlanEntries?: FloorPlanPdfEntry[];
   floorPlanSvgEl?: SVGSVGElement | null;
   topologySvgEl?: SVGSVGElement | null;
   hasFloorPlan: boolean;
-}): Promise<{ exportedFloorPlan: boolean }> {
-  const includeFloorPlan = (sections.floorPlan || sections.technical) && hasFloorPlan;
+}): Promise<{ exportedFloorPlan: boolean; floorPlanCount: number }> {
+  const entries: FloorPlanPdfEntry[] =
+    floorPlanEntries && floorPlanEntries.length > 0
+      ? floorPlanEntries.filter((e) => Boolean(e.svgEl))
+      : hasFloorPlan && floorPlanSvgEl
+      ? [{ name: 'Planta Baixa', sheet: project.floorPlan, svgEl: floorPlanSvgEl }]
+      : [];
+  const includeFloorPlan = (sections.floorPlan || sections.technical) && entries.length > 0;
   const includedLabels: string[] = [];
   if (sections.commercial) includedLabels.push('Proposta Comercial');
-  if (includeFloorPlan) includedLabels.push('Planta Baixa & Locação');
+  if (includeFloorPlan) includedLabels.push(entries.length > 1 ? `Plantas Baixas (${entries.length})` : 'Planta Baixa & Locação');
   if (sections.technical) includedLabels.push('Relatório Técnico');
 
   if (includedLabels.length === 0) {
-    return { exportedFloorPlan: false };
+    return { exportedFloorPlan: false, floorPlanCount: 0 };
   }
 
-  const [logoImg, floorPlanImg, topologyImg, ...itemImgs] = await Promise.all([
+  const [logoImg, topologyImg, rawPlanImgs, itemImgs] = await Promise.all([
     resolveImageForPdf(company.logoUrl),
-    includeFloorPlan ? svgElementToPngDataUrl(floorPlanSvgEl || null, 2200) : Promise.resolve(null),
     sections.technical ? svgElementToPngDataUrl(topologySvgEl || null, 1500) : Promise.resolve(null),
-    ...(sections.commercial
-      ? project.commercial.items.map((it) => resolveImageForPdf(it.photoUrl))
-      : []),
+    includeFloorPlan
+      ? Promise.all(entries.map((e) => svgElementToPngDataUrl(e.svgEl, 2200)))
+      : Promise.resolve([]),
+    sections.commercial
+      ? Promise.all(project.commercial.items.map((it) => resolveImageForPdf(it.photoUrl)))
+      : Promise.resolve([]),
   ]);
+
+  const planPairs = includeFloorPlan
+    ? entries
+        .map((e, idx) => ({ entry: e, img: rawPlanImgs[idx] }))
+        .filter((p): p is { entry: FloorPlanPdfEntry; img: { dataUrl: string; width: number; height: number } } => Boolean(p.img))
+    : [];
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const coverSubtitle = sections.technical
@@ -1123,11 +1187,14 @@ export async function exportUnifiedPdf({
     appendCommercialPages(doc, project, calc, company, logoImg, itemImgs, true);
   }
 
-  let exportedFloorPlan = false;
-  if (includeFloorPlan && floorPlanImg) {
-    appendFloorPlanPage(doc, floorPlanImg, project, company, 'a4', true);
-    exportedFloorPlan = true;
-  }
+  planPairs.forEach((p, idx) => {
+    appendFloorPlanPage(doc, p.img, project, company, 'a4', true, {
+      name: p.entry.name,
+      index: idx,
+      total: planPairs.length,
+      sheet: p.entry.sheet,
+    });
+  });
 
   if (sections.technical) {
     appendTechnicalPages(doc, project, calc, company, topologyImg, true);
@@ -1139,5 +1206,5 @@ export async function exportUnifiedPdf({
   const prefix = refSlug ? `NDS-${refSlug}` : 'NDS-Projeto';
   doc.save(`${prefix} - ${safeFileSlug(project.projectTitle)}.pdf`);
 
-  return { exportedFloorPlan };
+  return { exportedFloorPlan: planPairs.length > 0, floorPlanCount: planPairs.length };
 }

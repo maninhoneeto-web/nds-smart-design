@@ -110,6 +110,7 @@ export function FloorPlanMarkerSvg({
   const isCam = node.type === 'camera';
   const isPhoto = node.markerStyle === 'photo' && Boolean(node.photoUrl);
   const photoShape = node.photoShape || 'circle';
+  const flipTransform = node.flipX ? 'scale(-1, 1)' : undefined;
   const clipId = `${clipPrefix}-clip-${node.id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const captionWidth = Math.max(36, caption.length * 5.6 + 10);
 
@@ -142,83 +143,87 @@ export function FloorPlanMarkerSvg({
                 <polygon points="11,-5 19.5,0 11,5" fill={selected ? '#0284C7' : fill} stroke="#FFFFFF" strokeWidth="1" />
               </g>
             ) : null}
-            {photoShape === 'square' ? (
-              <rect x="-14.5" y="-14.5" width="29" height="29" rx="4.5" fill="#FFFFFF" stroke={selected ? '#0284C7' : fill} strokeWidth="2.2" />
-            ) : (
-              <circle r="14.5" fill="#FFFFFF" stroke={selected ? '#0284C7' : fill} strokeWidth="2.2" />
-            )}
-            <image
-              href={node.photoUrl}
-              x="-13.5"
-              y="-13.5"
-              width="27"
-              height="27"
-              preserveAspectRatio="xMidYMid slice"
-              clipPath={`url(#${clipId})`}
-            />
+            <g transform={flipTransform}>
+              {photoShape === 'square' ? (
+                <rect x="-14.5" y="-14.5" width="29" height="29" rx="4.5" fill="#FFFFFF" stroke={selected ? '#0284C7' : fill} strokeWidth="2.2" />
+              ) : (
+                <circle r="14.5" fill="#FFFFFF" stroke={selected ? '#0284C7' : fill} strokeWidth="2.2" />
+              )}
+              <image
+                href={node.photoUrl}
+                x="-13.5"
+                y="-13.5"
+                width="27"
+                height="27"
+                preserveAspectRatio="xMidYMid slice"
+                clipPath={`url(#${clipId})`}
+              />
+            </g>
           </g>
         ) : (
           <g transform={`rotate(${node.rotationDeg || 0})`}>
-            {isCam ? (
-              renderCameraVector(node.cameraType, fill, stroke)
-            ) : node.type === 'switch' ? (
-              /* Compact PoE Switch */
-              <g>
-                <rect x="-15" y="-9.5" width="30" height="19" rx="3" fill={fill} stroke={stroke} strokeWidth="2" />
-                <rect x="-11" y="-3.5" width="3.5" height="6" rx="0.6" fill="#38BDF8" />
-                <rect x="-6.2" y="-3.5" width="3.5" height="6" rx="0.6" fill="#38BDF8" />
-                <rect x="-1.4" y="-3.5" width="3.5" height="6" rx="0.6" fill="#38BDF8" />
-                <rect x="3.4" y="-3.5" width="3.5" height="6" rx="0.6" fill="#38BDF8" />
-                <rect x="8.2" y="-3.5" width="3.5" height="6" rx="0.6" fill="#34D399" />
-                <circle cx="-9.2" cy="-6" r="1" fill="#34D399" />
-                <circle cx="9.9" cy="-6" r="1" fill="#FBBF24" />
-              </g>
-            ) : node.type === 'rack' ? (
-              /* Compact Server Rack */
-              <g>
-                <rect x="-11.5" y="-14.5" width="23" height="29" rx="2.5" fill={fill} stroke={stroke} strokeWidth="2" />
-                <rect x="-8" y="-10.5" width="16" height="5" rx="0.8" fill="#1E293B" stroke="#38BDF8" strokeWidth="0.9" />
-                <rect x="-8" y="-2.5" width="16" height="5" rx="0.8" fill="#1E293B" stroke="#38BDF8" strokeWidth="0.9" />
-                <rect x="-8" y="5.5" width="16" height="5" rx="0.8" fill="#1E293B" stroke="#38BDF8" strokeWidth="0.9" />
-                <circle cx="5.5" cy="-8" r="1.1" fill="#34D399" />
-                <circle cx="5.5" cy="0" r="1.1" fill="#38BDF8" />
-                <circle cx="5.5" cy="8" r="1.1" fill="#FBBF24" />
-              </g>
-            ) : node.type === 'nvr' ? (
-              /* Compact NVR Recorder */
-              <g>
-                <rect x="-15.5" y="-9.5" width="31" height="19" rx="2.8" fill={fill} stroke={stroke} strokeWidth="2" />
-                <line x1="-11" y1="-3" x2="3" y2="-3" stroke="#ECFDF5" strokeWidth="1.6" strokeLinecap="round" opacity="0.85" />
-                <line x1="-11" y1="2.5" x2="3" y2="2.5" stroke="#ECFDF5" strokeWidth="1.6" strokeLinecap="round" opacity="0.65" />
-                <circle cx="9" cy="-1.5" r="2.2" fill="#FFFFFF" opacity="0.95" />
-                <circle cx="9" cy="4.2" r="1.2" fill="#A7F3D0" />
-              </g>
-            ) : node.type === 'electrical' ? (
-              /* Electrical Outlet / Power Point (Amber Lightning Bolt) */
-              <g>
-                <circle r="10.5" fill={selected ? '#B45309' : fill} stroke={stroke} strokeWidth="2" />
-                <polygon
-                  points="1.5,-6.8 -4.2,0.8 -0.4,0.8 -1.8,6.8 4.4,-1 0.5,-1"
-                  fill="#FEF3C7"
-                  stroke="#92400E"
-                  strokeWidth="0.6"
-                  strokeLinejoin="round"
-                />
-              </g>
-            ) : (
-              /* Network Point (RJ45 Jack) */
-              <g>
-                <rect x="-10" y="-10" width="20" height="20" rx="4" fill={fill} stroke={stroke} strokeWidth="2" />
-                {/* RJ45 socket shape */}
-                <path
-                  d="M -5.5,-3 L -3,-3 L -3,-5.5 L 3,-5.5 L 3,-3 L 5.5,-3 L 5.5,5 L -5.5,5 Z"
-                  fill="#E0F2FE"
-                />
-                <line x1="-3" y1="1.8" x2="-3" y2="4.2" stroke={fill} strokeWidth="1.1" />
-                <line x1="0" y1="1.8" x2="0" y2="4.2" stroke={fill} strokeWidth="1.1" />
-                <line x1="3" y1="1.8" x2="3" y2="4.2" stroke={fill} strokeWidth="1.1" />
-              </g>
-            )}
+            <g transform={flipTransform}>
+              {isCam ? (
+                renderCameraVector(node.cameraType, fill, stroke)
+              ) : node.type === 'switch' ? (
+                /* Compact PoE Switch */
+                <g>
+                  <rect x="-15" y="-9.5" width="30" height="19" rx="3" fill={fill} stroke={stroke} strokeWidth="2" />
+                  <rect x="-11" y="-3.5" width="3.5" height="6" rx="0.6" fill="#38BDF8" />
+                  <rect x="-6.2" y="-3.5" width="3.5" height="6" rx="0.6" fill="#38BDF8" />
+                  <rect x="-1.4" y="-3.5" width="3.5" height="6" rx="0.6" fill="#38BDF8" />
+                  <rect x="3.4" y="-3.5" width="3.5" height="6" rx="0.6" fill="#38BDF8" />
+                  <rect x="8.2" y="-3.5" width="3.5" height="6" rx="0.6" fill="#34D399" />
+                  <circle cx="-9.2" cy="-6" r="1" fill="#34D399" />
+                  <circle cx="9.9" cy="-6" r="1" fill="#FBBF24" />
+                </g>
+              ) : node.type === 'rack' ? (
+                /* Compact Server Rack */
+                <g>
+                  <rect x="-11.5" y="-14.5" width="23" height="29" rx="2.5" fill={fill} stroke={stroke} strokeWidth="2" />
+                  <rect x="-8" y="-10.5" width="16" height="5" rx="0.8" fill="#1E293B" stroke="#38BDF8" strokeWidth="0.9" />
+                  <rect x="-8" y="-2.5" width="16" height="5" rx="0.8" fill="#1E293B" stroke="#38BDF8" strokeWidth="0.9" />
+                  <rect x="-8" y="5.5" width="16" height="5" rx="0.8" fill="#1E293B" stroke="#38BDF8" strokeWidth="0.9" />
+                  <circle cx="5.5" cy="-8" r="1.1" fill="#34D399" />
+                  <circle cx="5.5" cy="0" r="1.1" fill="#38BDF8" />
+                  <circle cx="5.5" cy="8" r="1.1" fill="#FBBF24" />
+                </g>
+              ) : node.type === 'nvr' ? (
+                /* Compact NVR Recorder */
+                <g>
+                  <rect x="-15.5" y="-9.5" width="31" height="19" rx="2.8" fill={fill} stroke={stroke} strokeWidth="2" />
+                  <line x1="-11" y1="-3" x2="3" y2="-3" stroke="#ECFDF5" strokeWidth="1.6" strokeLinecap="round" opacity="0.85" />
+                  <line x1="-11" y1="2.5" x2="3" y2="2.5" stroke="#ECFDF5" strokeWidth="1.6" strokeLinecap="round" opacity="0.65" />
+                  <circle cx="9" cy="-1.5" r="2.2" fill="#FFFFFF" opacity="0.95" />
+                  <circle cx="9" cy="4.2" r="1.2" fill="#A7F3D0" />
+                </g>
+              ) : node.type === 'electrical' ? (
+                /* Electrical Outlet / Power Point (Amber Lightning Bolt) */
+                <g>
+                  <circle r="10.5" fill={selected ? '#B45309' : fill} stroke={stroke} strokeWidth="2" />
+                  <polygon
+                    points="1.5,-6.8 -4.2,0.8 -0.4,0.8 -1.8,6.8 4.4,-1 0.5,-1"
+                    fill="#FEF3C7"
+                    stroke="#92400E"
+                    strokeWidth="0.6"
+                    strokeLinejoin="round"
+                  />
+                </g>
+              ) : (
+                /* Network Point (RJ45 Jack) */
+                <g>
+                  <rect x="-10" y="-10" width="20" height="20" rx="4" fill={fill} stroke={stroke} strokeWidth="2" />
+                  {/* RJ45 socket shape */}
+                  <path
+                    d="M -5.5,-3 L -3,-3 L -3,-5.5 L 3,-5.5 L 3,-3 L 5.5,-3 L 5.5,5 L -5.5,5 Z"
+                    fill="#E0F2FE"
+                  />
+                  <line x1="-3" y1="1.8" x2="-3" y2="4.2" stroke={fill} strokeWidth="1.1" />
+                  <line x1="0" y1="1.8" x2="0" y2="4.2" stroke={fill} strokeWidth="1.1" />
+                  <line x1="3" y1="1.8" x2="3" y2="4.2" stroke={fill} strokeWidth="1.1" />
+                </g>
+              )}
+            </g>
           </g>
         )}
       </g>

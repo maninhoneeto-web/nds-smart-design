@@ -300,12 +300,18 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
     isManualCabling && cabling.manualTotalPoints !== undefined && cabling.manualTotalPoints > 0
       ? Math.round(cabling.manualTotalPoints)
       : autoTotalPoints;
-  const smartPlanCopperCables = floorPlan.cables.filter((c) => c.category !== 'Fibra Óptica');
+  const allSheets =
+    Array.isArray(floorPlan.sheets) && floorPlan.sheets.length > 0
+      ? floorPlan.sheets
+      : [{ cables: floorPlan.cables || [], scaleMetersPerPx: floorPlan.scaleMetersPerPx }];
+  const allSheetCables = allSheets.flatMap((s) => s.cables || []);
+  const hasCalibratedSheet = allSheets.some((s) => Boolean(s.scaleMetersPerPx));
+  const smartPlanCopperCables = allSheetCables.filter((c) => c.category !== 'Fibra Óptica');
 
   let distanceSource: 'smart_plan' | 'custom' | 'average' | 'manual' = 'average';
   let pointDistancesM: number[] = [];
 
-  if (cabling.useSmartPlanDistances && smartPlanCopperCables.length > 0 && floorPlan.scaleMetersPerPx) {
+  if (cabling.useSmartPlanDistances && smartPlanCopperCables.length > 0 && hasCalibratedSheet) {
     distanceSource = isManualCabling ? 'manual' : 'smart_plan';
     const mapped = smartPlanCopperCables.map((c) => c.estimatedLengthM);
     // Fill remaining unmapped points with average distance so total stays honest
@@ -325,7 +331,7 @@ export function calculateProject(project: ProjectRecord): ProjectCalculations {
     pointDistancesM = Array.from({ length: totalPoints }, () => Math.max(1, cabling.averageDistanceM || 35));
   }
 
-  const totalSmartPlanCablesM = floorPlan.cables.reduce((acc, c) => acc + c.estimatedLengthM, 0);
+  const totalSmartPlanCablesM = allSheetCables.reduce((acc, c) => acc + c.estimatedLengthM, 0);
   const autoPermanentCableM = pointDistancesM.reduce((acc, d) => acc + d, 0);
   const maxDistanceM = pointDistancesM.length > 0 ? Math.max(...pointDistancesM) : 0;
   const termPerLinkM = Math.max(0, cabling.terminationAllowanceM || 0) * 2;

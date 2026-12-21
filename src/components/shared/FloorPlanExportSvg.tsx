@@ -7,7 +7,7 @@ import {
   getWallSegments,
 } from '../../lib/floorPlanUtils';
 import { formatNumberBR } from '../../lib/formatters';
-import type { ProjectRecord } from '../../types/project';
+import type { FloorPlanSheet, ProjectRecord } from '../../types/project';
 import { DEFAULT_ICON_SCALE, FloorPlanMarkerSvg, LegendMiniIcon } from './FloorPlanMarkerSvg';
 
 /**
@@ -17,14 +17,19 @@ import { DEFAULT_ICON_SCALE, FloorPlanMarkerSvg, LegendMiniIcon } from './FloorP
  */
 export function FloorPlanExportSvg({
   project,
+  sheet,
   bgDataUrl,
   svgRef,
 }: {
   project: ProjectRecord;
+  sheet?: FloorPlanSheet;
   bgDataUrl?: string | null;
-  svgRef: RefObject<SVGSVGElement | null>;
+  svgRef: ((el: SVGSVGElement | null) => void) | RefObject<SVGSVGElement | null>;
 }) {
-  const fp = project.floorPlan;
+  const fp = sheet || project.floorPlan;
+  const uid = (sheet?.id || 'main').replace(/[^a-zA-Z0-9_-]/g, '');
+  const gridPatternId = `exp-fp-grid-${uid}`;
+  const clipPlanId = `exp-plan-clip-${uid}`;
   const mPerPx = fp.scaleMetersPerPx && fp.scaleMetersPerPx > 0 ? fp.scaleMetersPerPx : 0.04;
   const slackPercent = Math.max(0, project.cabling.slackPercent || 0);
   const slackFactor = 1 + slackPercent / 100;
@@ -46,7 +51,7 @@ export function FloorPlanExportSvg({
   const rackCount = fp.nodes.filter((n) => n.type === 'rack').length;
   const nvrCount = fp.nodes.filter((n) => n.type === 'nvr').length;
 
-  const legendH = 60;
+  const legendH = 64;
   const totalH = fp.height + legendH;
 
   return (
@@ -60,7 +65,7 @@ export function FloorPlanExportSvg({
     >
       <defs>
         <pattern
-          id="exp-fp-grid"
+          id={gridPatternId}
           width={fp.gridSizePx || 20}
           height={fp.gridSizePx || 20}
           patternUnits="userSpaceOnUse"
@@ -73,7 +78,7 @@ export function FloorPlanExportSvg({
             strokeWidth="0.7"
           />
         </pattern>
-        <clipPath id="exp-plan-clip">
+        <clipPath id={clipPlanId}>
           <rect x="0" y="0" width={fp.width} height={fp.height} />
         </clipPath>
       </defs>
@@ -95,7 +100,7 @@ export function FloorPlanExportSvg({
 
       {/* Soft Grid */}
       {fp.layers.grid ? (
-        <rect x="0" y="0" width={fp.width} height={fp.height} fill="url(#exp-fp-grid)" />
+        <rect x="0" y="0" width={fp.width} height={fp.height} fill={`url(#${gridPatternId})`} />
       ) : null}
 
       {/* Outer plan border */}
@@ -173,7 +178,7 @@ export function FloorPlanExportSvg({
 
       {/* Camera FOV Cones (subtle, clipped strictly inside plan bounds, shown when mode is 'all') */}
       {showAllFovInPrint ? (
-        <g clipPath="url(#exp-plan-clip)">
+        <g clipPath={`url(#${clipPlanId})`}>
           {camNodes.map((n) => {
             const { path } = buildFovPath(n, fp.scaleMetersPerPx, wallSegs);
             return (
@@ -248,7 +253,7 @@ export function FloorPlanExportSvg({
               scale={iconScale}
               showLabel={fp.layers.labels}
               labelText={badgeLabel}
-              clipPrefix="exp-m"
+              clipPrefix={`exp-m-${uid}`}
             />
           </g>
         );
@@ -322,64 +327,72 @@ export function FloorPlanExportSvg({
         </text>
       ))}
 
-      {/* Clean Print Legend Strip at bottom matching exact canvas icons */}
+      {/* Clean 2-row Print Legend Strip at bottom: row 1 = icons only, row 2 = cables + project + scale/dimensions */}
       <g transform={`translate(0, ${fp.height})`}>
         <rect x="0" y="0" width={fp.width} height={legendH} fill="#F8FAFC" />
         <line x1="0" y1="0" x2={fp.width} y2="0" stroke="#CBD5E1" strokeWidth="1.4" />
-        <text x="16" y="21" fontSize="9" fontWeight="700" fill="#475569" fontFamily="Public Sans, Helvetica, sans-serif">
+
+        {/* Row 1: LEGENDA + 8 mini equipment icons spread evenly across full width */}
+        <text x="16" y="20" fontSize="8.5" fontWeight="700" fill="#475569" fontFamily="Public Sans, Helvetica, sans-serif">
           LEGENDA:
         </text>
-
         {(() => {
           const items: { kind: 'bullet' | 'dome' | 'ptz' | 'point' | 'electrical' | 'switch' | 'rack' | 'nvr'; label: string }[] = [
             { kind: 'bullet', label: `Bullet (${bulletCount})` },
             { kind: 'dome', label: `Dome (${domeCount})` },
             { kind: 'ptz', label: `PTZ (${ptzCount})` },
-            { kind: 'point', label: `Rede RJ45 (${netPointCount})` },
+            { kind: 'point', label: `RJ45 (${netPointCount})` },
             { kind: 'electrical', label: `Elétrico (${elecPointCount})` },
             { kind: 'switch', label: `Switch (${swCount})` },
             { kind: 'rack', label: `Rack (${rackCount})` },
             { kind: 'nvr', label: `NVR (${nvrCount})` },
           ];
-          const startX = 82;
-          const stepX = Math.min(118, Math.max(88, (fp.width - 260) / items.length));
+          const startX = 74;
+          const availW = Math.max(320, fp.width - startX - 18);
+          const stepX = Math.min(126, availW / items.length);
+          const fontSize = stepX < 84 ? 7.6 : stepX < 96 ? 8.2 : 8.9;
           return items.map((it, idx) => (
             <g key={it.kind} transform={`translate(${startX + idx * stepX}, 17)`}>
-              <LegendMiniIcon kind={it.kind} sizeScale={0.58} />
-              <text x="13" y="3.5" fontSize="9.2" fontWeight="600" fill="#1E293B" fontFamily="Public Sans, Helvetica, sans-serif">
+              <LegendMiniIcon kind={it.kind} sizeScale={stepX < 84 ? 0.5 : 0.56} />
+              <text x="11.5" y="3.2" fontSize={fontSize} fontWeight="600" fill="#1E293B" fontFamily="Public Sans, Helvetica, sans-serif">
                 {it.label}
               </text>
             </g>
           ));
         })()}
 
-        {/* Right summary */}
+        <line x1="16" y1="32" x2={fp.width - 16} y2="32" stroke="#E2E8F0" strokeWidth="0.9" />
+
+        {/* Row 2: Cables + Project/Client (left) and Dimensions/Scale (right) — never overlaps */}
+        <g transform="translate(16, 49)">
+          <line x1="0" y1="-3" x2="16" y2="-3" stroke="#0284C7" strokeWidth="2.2" />
+          <text x="20" y="0" fontSize="8.2" fill="#475569" fontFamily="Public Sans, Helvetica, sans-serif">
+            UTP
+          </text>
+          <line x1="44" y1="-3" x2="60" y2="-3" stroke="#7C3AED" strokeWidth="2.2" strokeDasharray="5 3" />
+          <text x="64" y="0" fontSize="8.2" fill="#475569" fontFamily="Public Sans, Helvetica, sans-serif">
+            Fibra
+          </text>
+          <text x="95" y="0" fontSize="8.1" fill="#64748B" fontFamily="Public Sans, Helvetica, sans-serif">
+            {(() => {
+              const info = `· ${sheet?.name ? `Planta: ${sheet.name} · ` : ''}Projeto: ${project.projectTitle || '—'} · Cliente: ${project.companyName || project.clientName || '—'}`;
+              const maxChars = Math.max(24, Math.floor((fp.width - 310) / 4.3));
+              return info.length > maxChars ? `${info.slice(0, maxChars - 1)}…` : info;
+            })()}
+          </text>
+        </g>
+
         <text
           x={fp.width - 16}
-          y="21"
+          y="49"
           textAnchor="end"
-          fontSize="9"
+          fontSize="8.5"
           fontWeight="600"
           fill="#334155"
           fontFamily="IBM Plex Mono, monospace"
         >
           {formatNumberBR(fp.width * mPerPx, 1)} × {formatNumberBR(fp.height * mPerPx, 1)} m · Folga {formatNumberBR(slackPercent, 0)}%
         </text>
-
-        {/* Second subtle line: Cables + Project info */}
-        <g transform="translate(16, 44)">
-          <line x1="0" y1="-3" x2="18" y2="-3" stroke="#0284C7" strokeWidth="2.2" />
-          <text x="23" y="0" fontSize="8.5" fill="#475569" fontFamily="Public Sans, Helvetica, sans-serif">
-            UTP
-          </text>
-          <line x1="50" y1="-3" x2="68" y2="-3" stroke="#7C3AED" strokeWidth="2.2" strokeDasharray="5 3" />
-          <text x="73" y="0" fontSize="8.5" fill="#475569" fontFamily="Public Sans, Helvetica, sans-serif">
-            Fibra
-          </text>
-          <text x="108" y="0" fontSize="8.5" fill="#64748B" fontFamily="Public Sans, Helvetica, sans-serif">
-            · Projeto: {project.projectTitle || '—'} · Cliente: {project.companyName || project.clientName || '—'} · Locação ilustrativa sujeita a conferência em campo.
-          </text>
-        </g>
       </g>
     </svg>
   );

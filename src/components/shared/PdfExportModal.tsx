@@ -20,6 +20,7 @@ export function PdfExportModal({
   open,
   projectTitle,
   hasFloorPlan,
+  floorPlanReadyCount = 0,
   missingClientFields,
   exporting,
   onClose,
@@ -31,6 +32,7 @@ export function PdfExportModal({
   open: boolean;
   projectTitle: string;
   hasFloorPlan: boolean;
+  floorPlanReadyCount?: number;
   missingClientFields: string[];
   exporting: boolean;
   onClose: () => void;
@@ -153,7 +155,11 @@ export function PdfExportModal({
                         : 'bg-amber-100 text-amber-800'
                     }`}
                   >
-                    {hasFloorPlan ? 'Pronta para exportar' : 'Planta vazia'}
+                    {hasFloorPlan
+                      ? floorPlanReadyCount > 1
+                        ? `${floorPlanReadyCount} plantas prontas`
+                        : 'Pronta para exportar'
+                      : 'Planta vazia'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 mt-0.5 leading-snug">

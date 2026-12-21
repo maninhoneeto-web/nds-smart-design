@@ -1,4 +1,6 @@
-import type { FloorNode, FloorPlanState, FloorRoomType, FloorWall } from '../types/project';
+import type { FloorNode, FloorPlanSheet, FloorPlanState, FloorRoomType, FloorWall } from '../types/project';
+
+export const SHEET_DEFAULT_ID = 'sheet-main';
 
 export interface RoomPreset {
   id: FloorRoomType;
@@ -21,7 +23,149 @@ export function getRoomPreset(type?: FloorRoomType): RoomPreset {
   return ROOM_PRESETS.find((r) => r.id === type) || ROOM_PRESETS[0];
 }
 
-export function hasFloorPlanContent(fp: FloorPlanState, bgDataUrl?: string | null): boolean {
+export function extractSheetFromState(
+  fp: FloorPlanState,
+  id: string = SHEET_DEFAULT_ID,
+  name: string = 'Térreo'
+): FloorPlanSheet {
+  return {
+    id,
+    name,
+    width: fp.width || 1100,
+    height: fp.height || 660,
+    scaleMetersPerPx: fp.scaleMetersPerPx ?? null,
+    gridSizePx: fp.gridSizePx || 20,
+    snapToGrid: fp.snapToGrid ?? true,
+    orthoLock: fp.orthoLock ?? false,
+    iconScale: fp.iconScale,
+    fovMode: fp.fovMode,
+    legendVisible: fp.legendVisible,
+    legendPosition: fp.legendPosition,
+    backgroundFileName: fp.backgroundFileName,
+    walls: fp.walls || [],
+    nodes: fp.nodes || [],
+    cables: fp.cables || [],
+    texts: fp.texts || [],
+    layers: fp.layers || {
+      background: true,
+      walls: true,
+      cameras: true,
+      fov: true,
+      cables: true,
+      infra: true,
+      grid: true,
+      labels: true,
+    },
+  };
+}
+
+export function getFloorPlanSheets(fp: FloorPlanState): FloorPlanSheet[] {
+  if (Array.isArray(fp.sheets) && fp.sheets.length > 0) {
+    return fp.sheets;
+  }
+  return [extractSheetFromState(fp, fp.activeSheetId || SHEET_DEFAULT_ID, 'Planta Principal')];
+}
+
+export function getActiveSheetId(fp: FloorPlanState): string {
+  const sheets = getFloorPlanSheets(fp);
+  if (fp.activeSheetId && sheets.some((s) => s.id === fp.activeSheetId)) {
+    return fp.activeSheetId;
+  }
+  return sheets[0].id;
+}
+
+export function buildFloorPlanStateFromSheets(
+  sheets: FloorPlanSheet[],
+  activeSheetId: string
+): FloorPlanState {
+  const safeSheets = sheets.length > 0 ? sheets : [makeBlankSheet(SHEET_DEFAULT_ID, 'Térreo')];
+  const active = safeSheets.find((s) => s.id === activeSheetId) || safeSheets[0];
+  return {
+    width: active.width,
+    height: active.height,
+    scaleMetersPerPx: active.scaleMetersPerPx,
+    gridSizePx: active.gridSizePx,
+    snapToGrid: active.snapToGrid,
+    orthoLock: active.orthoLock,
+    iconScale: active.iconScale,
+    fovMode: active.fovMode,
+    legendVisible: active.legendVisible,
+    legendPosition: active.legendPosition,
+    backgroundFileName: active.backgroundFileName,
+    walls: active.walls,
+    nodes: active.nodes,
+    cables: active.cables,
+    texts: active.texts,
+    layers: active.layers,
+    sheets: safeSheets,
+    activeSheetId: active.id,
+  };
+}
+
+export function syncActiveSheetIntoFloorPlan(fp: FloorPlanState): FloorPlanState {
+  const sheets = getFloorPlanSheets(fp);
+  const activeId = getActiveSheetId(fp);
+  const updatedSheets = sheets.map((s) =>
+    s.id === activeId ? extractSheetFromState(fp, s.id, s.name) : s
+  );
+  return {
+    ...fp,
+    sheets: updatedSheets,
+    activeSheetId: activeId,
+  };
+}
+
+export function makeBlankSheet(id: string, name: string, width = 1100, height = 660): FloorPlanSheet {
+  return {
+    id,
+    name,
+    width,
+    height,
+    scaleMetersPerPx: 0.04,
+    gridSizePx: 20,
+    snapToGrid: true,
+    orthoLock: false,
+    iconScale: 0.62,
+    fovMode: 'selected',
+    legendVisible: true,
+    legendPosition: 'bottom-left',
+    walls: [],
+    nodes: [],
+    cables: [],
+    texts: [],
+    layers: {
+      background: true,
+      walls: true,
+      cameras: true,
+      fov: true,
+      cables: true,
+      infra: true,
+      grid: true,
+      labels: true,
+    },
+  };
+}
+
+export function hasFloorPlanSheetContent(sheet: FloorPlanSheet, bgDataUrl?: string | null): boolean {
+  return (
+    Boolean(bgDataUrl) ||
+    (sheet.walls && sheet.walls.length > 0) ||
+    (sheet.nodes && sheet.nodes.length > 0) ||
+    (sheet.cables && sheet.cables.length > 0) ||
+    (sheet.texts && sheet.texts.length > 0)
+  );
+}
+
+export function hasFloorPlanContent(
+  fp: FloorPlanState,
+  bgDataUrl?: string | null,
+  sheetBgMap?: Record<string, string | null | undefined>
+): boolean {
+  if (Array.isArray(fp.sheets) && fp.sheets.length > 0) {
+    return fp.sheets.some((s, idx) =>
+      hasFloorPlanSheetContent(s, sheetBgMap ? sheetBgMap[s.id] : idx === 0 ? bgDataUrl : null)
+    );
+  }
   return (
     Boolean(bgDataUrl) ||
     (fp.walls && fp.walls.length > 0) ||

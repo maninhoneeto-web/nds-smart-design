@@ -158,6 +158,7 @@ export interface FloorNode {
   photoUrl?: string;
   photoShape?: FloorPhotoShape;
   iconColor?: string;
+  flipX?: boolean; // horizontal mirror (left <-> right) without flipping upside down
 }
 
 export interface FloorCable {
@@ -193,6 +194,27 @@ export interface FloorPlanLayers {
   labels: boolean;
 }
 
+export interface FloorPlanSheet {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  scaleMetersPerPx: number | null;
+  gridSizePx: number;
+  snapToGrid: boolean;
+  orthoLock?: boolean;
+  iconScale?: number;
+  fovMode?: FloorFovMode;
+  legendVisible?: boolean;
+  legendPosition?: FloorLegendPosition;
+  backgroundFileName?: string;
+  walls: FloorWall[];
+  nodes: FloorNode[];
+  cables: FloorCable[];
+  texts: FloorTextNote[];
+  layers: FloorPlanLayers;
+}
+
 export interface FloorPlanState {
   width: number;
   height: number;
@@ -200,7 +222,7 @@ export interface FloorPlanState {
   gridSizePx: number;
   snapToGrid: boolean;
   orthoLock?: boolean;
-  iconScale?: number; // 0.5 to 1.5, default 0.6 (~40% smaller for clean plans)
+  iconScale?: number; // 0.5 to 1.5, default 0.62 (~40% smaller for clean plans)
   fovMode?: FloorFovMode; // 'hidden' | 'selected' | 'all', default 'selected'
   legendVisible?: boolean; // default true
   legendPosition?: FloorLegendPosition; // default 'bottom-left'
@@ -210,6 +232,8 @@ export interface FloorPlanState {
   cables: FloorCable[];
   texts: FloorTextNote[];
   layers: FloorPlanLayers;
+  sheets?: FloorPlanSheet[]; // unlimited multi-floor-plan tabs (mirrors active sheet onto top-level fields)
+  activeSheetId?: string;
 }
 
 export interface CompanyProfile {

@@ -3,9 +3,12 @@ import {
   AlertTriangle,
   Cable,
   Camera,
+  CheckSquare,
   Copy,
+  Eraser,
   FileDown,
   FilePlus2,
+  FlipHorizontal2,
   Grid,
   Hand,
   Layers,
@@ -14,6 +17,7 @@ import {
   Minus,
   MousePointer2,
   Network,
+  Pencil,
   Plus,
   Redo2,
   RefreshCw,
@@ -36,10 +40,18 @@ import {
   CABLE_PERMANENT_LIMIT_M,
 } from '../../engine/calculations';
 import {
+  copyFloorPlanBackground,
   deleteFloorPlanBackground,
   loadFloorPlanBackground,
   saveFloorPlanBackground,
 } from '../../lib/floorPlanBgStore';
+import {
+  buildFloorPlanStateFromSheets,
+  getActiveSheetId,
+  getFloorPlanSheets,
+  makeBlankSheet,
+  syncActiveSheetIntoFloorPlan,
+} from '../../lib/floorPlanUtils';
 import { formatIntBR, formatNumberBR } from '../../lib/formatters';
 import { compressImageFileToDataUrl } from '../../lib/imageUtils';
 import { exportFloorPlanPdf } from '../../lib/pdfExport';
@@ -53,6 +65,7 @@ import type {
   FloorNode,
   FloorPhotoShape,
   FloorPlanLayers,
+  FloorPlanSheet,
   FloorPlanState,
   FloorRoomType,
   FloorTextNote,
@@ -81,7 +94,8 @@ type ToolId =
   | 'electrical'
   | 'cable'
   | 'measure'
-  | 'text';
+  | 'text'
+  | 'eraser';
 
 type RoomCorner = 'nw' | 'ne' | 'sw' | 'se';
 
@@ -245,14 +259,21 @@ export function SmartPlanModule({
   onSyncProjectFromPlan,
   onChangeSlackPercent,
   onOpenPdfCenter,
+  onSheetBackgroundChange,
 }: {
   project: ProjectRecord;
   onChangeFloorPlan: (next: FloorPlanState) => void;
   onSyncProjectFromPlan: () => void;
   onChangeSlackPercent?: (slackPercent: number) => void;
   onOpenPdfCenter?: () => void;
+  onSheetBackgroundChange?: (sheetId: string, dataUrl: string | null) => void;
 }) {
   const fp = project.floorPlan;
+  const sheets = useMemo(() => getFloorPlanSheets(fp), [fp]);
+  const activeSheetId = useMemo(() => getActiveSheetId(fp), [fp]);
+  const activeSheetIndex = Math.max(0, sheets.findIndex((s) => s.id === activeSheetId));
+  const activeSheet = sheets[activeSheetIndex] || sheets[0];
+  const isFirstSheet = activeSheetIndex === 0;
   const mPerPx = fp.scaleMetersPerPx && fp.scaleMetersPerPx > 0 ? fp.scaleMetersPerPx : 0.04;
   const pxPerM = 1 / mPerPx;
   const slackPercent = Math.max(0, project.cabling.slackPercent || 0);
@@ -266,6 +287,14 @@ export function SmartPlanModule({
   const [selectedCableId, setSelectedCableId] = useState<string | null>(null);
   const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
+  const [allSelected, setAllSelected] = useState(false);
+  const [hoveredEraseKey, setHoveredEraseKey] = useState<string | null>(null);
+
+  // Sheet rename / delete / clear confirmation modals
+  const [renamingSheetId, setRenamingSheetId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [deleteSheetConfirmId, setDeleteSheetConfirmId] = useState<string | null>(null);
+  const [clearModalOpen, setClearModalOpen] = useState(false);
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Pt>({ x: 0, y: 0 });
@@ -301,11 +330,15 @@ export function SmartPlanModule({
   const [roomTypeInput, setRoomTypeInput] = useState<FloorRoomType>('comum');
   const [textDraft, setTextDraft] = useState('');
 
-  // Undo / Redo stacks (isolated per project.id)
+  // Undo / Redo stacks (isolated per project.id and per sheetId)
+  const undoBySheetRef = useRef<Record<string, FloorPlanState[]>>({});
+  const redoBySheetRef = useRef<Record<string, FloorPlanState[]>>({});
   const [undoStack, setUndoStack] = useState<FloorPlanState[]>([]);
   const [redoStack, setRedoStack] = useState<FloorPlanState[]>([]);
   const dragSnapshotRef = useRef<FloorPlanState | null>(null);
   const dragMovedRef = useRef(false);
+  const eraserStrokeActiveRef = useRef(false);
+  const dragAllRef = useRef<{ startSvg: Pt; orig: FloorPlanState } | null>(null);
 
   // Dragging refs
   const dragNodeRef = useRef<{ id: string; offsetX: number; offsetY: number } | null>(null);
@@ -344,15 +377,22 @@ export function SmartPlanModule({
     setSelectedCableId(null);
     setSelectedWallId(null);
     setSelectedTextId(null);
+    setAllSelected(false);
+    setHoveredEraseKey(null);
     setDraftStart(null);
     setDraftCablePts([]);
     setDraftCableFromId(null);
     setScalePoints([]);
     setMeasurePts([]);
     setPendingTrayGroupId(null);
+    undoBySheetRef.current = {};
+    redoBySheetRef.current = {};
     setUndoStack([]);
     setRedoStack([]);
     setBlankModalOpen(false);
+    setClearModalOpen(false);
+    setDeleteSheetConfirmId(null);
+    setRenamingSheetId(null);
     setCableCategory(project.cabling.category);
     setTool('select');
     setPan({ x: 0, y: 0 });
@@ -362,6 +402,23 @@ export function SmartPlanModule({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
 
+  // Reset selections & restore per-sheet Undo/Redo when switching active sheet
+  useEffect(() => {
+    setSelectedNodeId(null);
+    setSelectedCableId(null);
+    setSelectedWallId(null);
+    setSelectedTextId(null);
+    setAllSelected(false);
+    setHoveredEraseKey(null);
+    setDraftStart(null);
+    setDraftCablePts([]);
+    setDraftCableFromId(null);
+    setScalePoints([]);
+    setMeasurePts([]);
+    setUndoStack(undoBySheetRef.current[activeSheetId] || []);
+    setRedoStack(redoBySheetRef.current[activeSheetId] || []);
+  }, [activeSheetId]);
+
   // Re-fit smoothly when toggling fullscreen
   useEffect(() => {
     const timer = window.setTimeout(() => fitToView(), 60);
@@ -369,44 +426,180 @@ export function SmartPlanModule({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isFullscreen]);
 
-  // Load persisted background image for current project from IndexedDB
+  // Load persisted background image for current sheet from IndexedDB
   useEffect(() => {
     let active = true;
     setBgDataUrl(null);
-    loadFloorPlanBackground(project.id).then((url) => {
+    loadFloorPlanBackground(project.id, activeSheetId, isFirstSheet).then((url) => {
       if (active) setBgDataUrl(url);
     });
     return () => {
       active = false;
     };
-  }, [project.id]);
+  }, [project.id, activeSheetId, isFirstSheet]);
+
+  const emitFloorPlan = useCallback(
+    (next: FloorPlanState) => {
+      onChangeFloorPlan(syncActiveSheetIntoFloorPlan(next));
+    },
+    [onChangeFloorPlan]
+  );
 
   const commitFloorPlan = useCallback(
     (next: FloorPlanState) => {
-      setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), cloneFp(fp)]);
+      const snapCurr = cloneFp(fp);
+      setUndoStack((prev) => {
+        const updated = [...prev.slice(-(MAX_HISTORY - 1)), snapCurr];
+        undoBySheetRef.current[activeSheetId] = updated;
+        return updated;
+      });
       setRedoStack([]);
-      onChangeFloorPlan(next);
+      redoBySheetRef.current[activeSheetId] = [];
+      emitFloorPlan(next);
     },
-    [fp, onChangeFloorPlan]
+    [activeSheetId, emitFloorPlan, fp]
   );
 
   const handleUndo = useCallback(() => {
     if (undoStack.length === 0) return;
     const previous = undoStack[undoStack.length - 1];
-    setUndoStack((prev) => prev.slice(0, -1));
-    setRedoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), cloneFp(fp)]);
-    onChangeFloorPlan(previous);
+    const nextUndo = undoStack.slice(0, -1);
+    const nextRedo = [...redoStack.slice(-(MAX_HISTORY - 1)), cloneFp(fp)];
+    undoBySheetRef.current[activeSheetId] = nextUndo;
+    redoBySheetRef.current[activeSheetId] = nextRedo;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    emitFloorPlan(previous);
+    setAllSelected(false);
     showToast('Ação desfeita.');
-  }, [fp, onChangeFloorPlan, showToast, undoStack]);
+  }, [activeSheetId, emitFloorPlan, fp, redoStack, showToast, undoStack]);
 
   const handleRedo = useCallback(() => {
     if (redoStack.length === 0) return;
     const next = redoStack[redoStack.length - 1];
-    setRedoStack((prev) => prev.slice(0, -1));
-    setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), cloneFp(fp)]);
-    onChangeFloorPlan(next);
+    const nextRedo = redoStack.slice(0, -1);
+    const nextUndo = [...undoStack.slice(-(MAX_HISTORY - 1)), cloneFp(fp)];
+    redoBySheetRef.current[activeSheetId] = nextRedo;
+    undoBySheetRef.current[activeSheetId] = nextUndo;
+    setRedoStack(nextRedo);
+    setUndoStack(nextUndo);
+    emitFloorPlan(next);
+    setAllSelected(false);
     showToast('Ação refeita.');
-  }, [fp, onChangeFloorPlan, redoStack, showToast]);
+  }, [activeSheetId, emitFloorPlan, fp, redoStack, showToast, undoStack]);
+
+  // Multi-floor-plan sheet actions
+  const suggestNextSheetName = (existing: FloorPlanSheet[]) => {
+    const presets = ['Térreo', '1º Andar', 'Estacionamento', 'Perímetro', '2º Andar', 'Cobertura', 'Área Externa'];
+    const used = new Set(existing.map((s) => s.name.trim().toLowerCase()));
+    const pick = presets.find((p) => !used.has(p.toLowerCase()));
+    return pick || `Planta ${existing.length + 1}`;
+  };
+
+  const handleSwitchSheet = (targetId: string) => {
+    if (targetId === activeSheetId) return;
+    const synced = syncActiveSheetIntoFloorPlan(fp);
+    const nextSheets = getFloorPlanSheets(synced);
+    onChangeFloorPlan(buildFloorPlanStateFromSheets(nextSheets, targetId));
+    setRenamingSheetId(null);
+    window.setTimeout(() => fitToView(), 40);
+  };
+
+  const handleAddSheet = () => {
+    const synced = syncActiveSheetIntoFloorPlan(fp);
+    const currentSheets = getFloorPlanSheets(synced);
+    const newSheet = makeBlankSheet(makeId('sheet'), suggestNextSheetName(currentSheets), 1100, 660);
+    const nextSheets = [...currentSheets, newSheet];
+    onChangeFloorPlan(buildFloorPlanStateFromSheets(nextSheets, newSheet.id));
+    setRenamingSheetId(newSheet.id);
+    setRenameDraft(newSheet.name);
+    showToast(`Planta "${newSheet.name}" criada.`);
+    window.setTimeout(() => fitToView(), 40);
+  };
+
+  const handleDuplicateSheet = async (sourceId: string) => {
+    const synced = syncActiveSheetIntoFloorPlan(fp);
+    const currentSheets = getFloorPlanSheets(synced);
+    const sourceIdx = currentSheets.findIndex((s) => s.id === sourceId);
+    const source = currentSheets[sourceIdx];
+    if (!source) return;
+    const newId = makeId('sheet');
+    const cloned: FloorPlanSheet = {
+      ...(JSON.parse(JSON.stringify(source)) as FloorPlanSheet),
+      id: newId,
+      name: `${source.name} (Cópia)`,
+    };
+    const copiedBg = await copyFloorPlanBackground(project.id, sourceId, newId);
+    if (copiedBg) onSheetBackgroundChange?.(newId, copiedBg);
+    const nextSheets = [...currentSheets, cloned];
+    onChangeFloorPlan(buildFloorPlanStateFromSheets(nextSheets, newId));
+    showToast(`Planta "${cloned.name}" duplicada.`);
+  };
+
+  const handleCommitRenameSheet = () => {
+    if (!renamingSheetId) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed) {
+      setRenamingSheetId(null);
+      return;
+    }
+    const synced = syncActiveSheetIntoFloorPlan(fp);
+    const nextSheets = getFloorPlanSheets(synced).map((s) =>
+      s.id === renamingSheetId ? { ...s, name: trimmed } : s
+    );
+    onChangeFloorPlan(buildFloorPlanStateFromSheets(nextSheets, activeSheetId));
+    setRenamingSheetId(null);
+    showToast(`Planta renomeada para "${trimmed}".`);
+  };
+
+  const handleConfirmDeleteSheet = async () => {
+    if (!deleteSheetConfirmId) return;
+    const synced = syncActiveSheetIntoFloorPlan(fp);
+    const currentSheets = getFloorPlanSheets(synced);
+    if (currentSheets.length <= 1) {
+      setDeleteSheetConfirmId(null);
+      showToast('O projeto precisa manter pelo menos uma planta.');
+      return;
+    }
+    const removedIdx = currentSheets.findIndex((s) => s.id === deleteSheetConfirmId);
+    const removedName = currentSheets[removedIdx]?.name || 'Planta';
+    await deleteFloorPlanBackground(project.id, deleteSheetConfirmId);
+    onSheetBackgroundChange?.(deleteSheetConfirmId, null);
+    delete undoBySheetRef.current[deleteSheetConfirmId];
+    delete redoBySheetRef.current[deleteSheetConfirmId];
+    const remaining = currentSheets.filter((s) => s.id !== deleteSheetConfirmId);
+    const nextActiveId = activeSheetId === deleteSheetConfirmId ? remaining[0].id : activeSheetId;
+    onChangeFloorPlan(buildFloorPlanStateFromSheets(remaining, nextActiveId));
+    setDeleteSheetConfirmId(null);
+    showToast(`Planta "${removedName}" excluída.`);
+  };
+
+  const handleClearCurrentPlan = async (includeBackground: boolean) => {
+    if (includeBackground) {
+      await deleteFloorPlanBackground(project.id, activeSheetId);
+      setBgDataUrl(null);
+      onSheetBackgroundChange?.(activeSheetId, null);
+    }
+    commitFloorPlan({
+      ...fp,
+      backgroundFileName: includeBackground ? undefined : fp.backgroundFileName,
+      walls: [],
+      nodes: [],
+      cables: [],
+      texts: [],
+    });
+    setSelectedNodeId(null);
+    setSelectedCableId(null);
+    setSelectedWallId(null);
+    setSelectedTextId(null);
+    setAllSelected(false);
+    setClearModalOpen(false);
+    showToast(
+      includeBackground
+        ? 'Planta limpa (desenhos e fundo removidos). Use Ctrl+Z para restaurar os desenhos.'
+        : 'Desenhos limpos (imagem de fundo mantida). Use Ctrl+Z para desfazer.'
+    );
+  };
 
   const snap = useCallback(
     (pt: Pt): Pt => {
@@ -417,7 +610,39 @@ export function SmartPlanModule({
     [fp.gridSizePx, fp.snapToGrid]
   );
 
+  const handleSelectAll = useCallback(() => {
+    const totalItems = fp.nodes.length + fp.walls.length + fp.cables.length + fp.texts.length;
+    if (totalItems === 0) {
+      showToast('A planta atual não possui itens para selecionar.');
+      return;
+    }
+    setTool('select');
+    setSelectedNodeId(null);
+    setSelectedCableId(null);
+    setSelectedWallId(null);
+    setSelectedTextId(null);
+    setAllSelected(true);
+    showToast(`${totalItems} item(ns) selecionados. Arraste para mover todos ou pressione Del para apagar.`);
+  }, [fp.cables.length, fp.nodes.length, fp.texts.length, fp.walls.length, showToast]);
+
   const handleDeleteSelected = useCallback(() => {
+    if (allSelected) {
+      const total = fp.nodes.length + fp.walls.length + fp.cables.length + fp.texts.length;
+      if (total === 0) {
+        setAllSelected(false);
+        return false;
+      }
+      commitFloorPlan({
+        ...fp,
+        nodes: [],
+        walls: [],
+        cables: [],
+        texts: [],
+      });
+      setAllSelected(false);
+      showToast(`${total} item(ns) removidos. Use Ctrl+Z para desfazer.`);
+      return true;
+    }
     if (selectedNodeId) {
       commitFloorPlan({
         ...fp,
@@ -443,7 +668,36 @@ export function SmartPlanModule({
       return true;
     }
     return false;
-  }, [commitFloorPlan, fp, selectedCableId, selectedNodeId, selectedTextId, selectedWallId]);
+  }, [allSelected, commitFloorPlan, fp, selectedCableId, selectedNodeId, selectedTextId, selectedWallId, showToast]);
+
+  // Continuous eraser helper (records 1 Undo snapshot per stroke)
+  const eraseElement = useCallback(
+    (kind: 'node' | 'wall' | 'cable' | 'text', id: string) => {
+      if (!dragSnapshotRef.current) {
+        dragSnapshotRef.current = cloneFp(fp);
+      }
+      dragMovedRef.current = true;
+      if (kind === 'node') {
+        emitFloorPlan({
+          ...fp,
+          nodes: fp.nodes.filter((n) => n.id !== id),
+          cables: fp.cables.filter((c) => c.fromNodeId !== id && c.toNodeId !== id),
+        });
+        if (selectedNodeId === id) setSelectedNodeId(null);
+      } else if (kind === 'wall') {
+        emitFloorPlan({ ...fp, walls: fp.walls.filter((w) => w.id !== id) });
+        if (selectedWallId === id) setSelectedWallId(null);
+      } else if (kind === 'cable') {
+        emitFloorPlan({ ...fp, cables: fp.cables.filter((c) => c.id !== id) });
+        if (selectedCableId === id) setSelectedCableId(null);
+      } else {
+        emitFloorPlan({ ...fp, texts: fp.texts.filter((t) => t.id !== id) });
+        if (selectedTextId === id) setSelectedTextId(null);
+      }
+      setHoveredEraseKey(null);
+    },
+    [emitFloorPlan, fp, selectedCableId, selectedNodeId, selectedTextId, selectedWallId]
+  );
 
   const handleDuplicateSelected = useCallback(() => {
     const offset = fp.gridSizePx || 25;
@@ -533,13 +787,20 @@ export function SmartPlanModule({
         handleRedo();
         return;
       }
+      if (mod && key === 'a') {
+        e.preventDefault();
+        handleSelectAll();
+        return;
+      }
       if (mod && key === 'd') {
         e.preventDefault();
         handleDuplicateSelected();
         return;
       }
       if (e.key === 'Escape') {
-        if (draftStart || draftCablePts.length > 0 || scalePoints.length > 0 || measurePts.length > 0 || tool !== 'select') {
+        if (allSelected) {
+          setAllSelected(false);
+        } else if (draftStart || draftCablePts.length > 0 || scalePoints.length > 0 || measurePts.length > 0 || tool !== 'select') {
           setTool('select');
           setDraftStart(null);
           setDraftCablePts([]);
@@ -547,6 +808,7 @@ export function SmartPlanModule({
           setScalePoints([]);
           setMeasurePts([]);
           setPendingTrayGroupId(null);
+          setHoveredEraseKey(null);
         } else if (isFullscreen) {
           setIsFullscreen(false);
         }
@@ -569,11 +831,13 @@ export function SmartPlanModule({
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [
+    allSelected,
     draftCablePts.length,
     draftStart,
     handleDeleteSelected,
     handleDuplicateSelected,
     handleRedo,
+    handleSelectAll,
     handleUndo,
     isFullscreen,
     measurePts.length,
@@ -596,17 +860,20 @@ export function SmartPlanModule({
     };
   };
 
-  // Unpositioned camera tray calculation
+  // Unpositioned camera tray counts cameras placed across ALL sheets
   const placedCamCountByGroup = useMemo(() => {
     const map: Record<string, number> = {};
-    fp.nodes
-      .filter((n) => n.type === 'camera' && n.cameraGroupId)
-      .forEach((n) => {
-        const gid = n.cameraGroupId!;
-        map[gid] = (map[gid] || 0) + 1;
-      });
+    sheets.forEach((s) => {
+      const targetNodes = s.id === activeSheetId ? fp.nodes : s.nodes;
+      targetNodes
+        .filter((n) => n.type === 'camera' && n.cameraGroupId)
+        .forEach((n) => {
+          const gid = n.cameraGroupId!;
+          map[gid] = (map[gid] || 0) + 1;
+        });
+    });
     return map;
-  }, [fp.nodes]);
+  }, [activeSheetId, fp.nodes, sheets]);
 
   const unpositionedGroups = project.cameraGroups
     .map((g) => ({
@@ -773,10 +1040,11 @@ export function SmartPlanModule({
           reader.readAsDataURL(file);
         });
       }
-      await saveFloorPlanBackground(project.id, dataUrl);
+      await saveFloorPlanBackground(project.id, dataUrl, activeSheetId);
       setBgDataUrl(dataUrl);
+      onSheetBackgroundChange?.(activeSheetId, dataUrl);
       commitFloorPlan({ ...fp, backgroundFileName: file.name, layers: { ...fp.layers, background: true } });
-      showToast(`Planta "${file.name}" importada. Agora calibre a escala em 2 cliques.`);
+      showToast(`Planta "${file.name}" importada na aba "${activeSheet.name}". Agora calibre a escala em 2 cliques.`);
       setTool('scale');
       setScalePoints([]);
     } catch (err) {
@@ -787,8 +1055,9 @@ export function SmartPlanModule({
   };
 
   const handleRemoveBg = async () => {
-    await deleteFloorPlanBackground(project.id);
+    await deleteFloorPlanBackground(project.id, activeSheetId);
     setBgDataUrl(null);
+    onSheetBackgroundChange?.(activeSheetId, null);
     commitFloorPlan({ ...fp, backgroundFileName: undefined });
   };
 
@@ -804,10 +1073,12 @@ export function SmartPlanModule({
     const heightPx = Math.round(hM * DEFAULT_BLANK_PX_PER_M);
     const gridSizePx = Math.round(gridM * DEFAULT_BLANK_PX_PER_M);
 
-    await deleteFloorPlanBackground(project.id);
+    await deleteFloorPlanBackground(project.id, activeSheetId);
     setBgDataUrl(null);
+    onSheetBackgroundChange?.(activeSheetId, null);
 
     const blankPlan: FloorPlanState = {
+      ...fp,
       width: widthPx,
       height: heightPx,
       scaleMetersPerPx: 1 / DEFAULT_BLANK_PX_PER_M,
@@ -834,19 +1105,22 @@ export function SmartPlanModule({
         labels: true,
       },
     };
+    undoBySheetRef.current[activeSheetId] = [];
+    redoBySheetRef.current[activeSheetId] = [];
     setUndoStack([]);
     setRedoStack([]);
     setSelectedNodeId(null);
     setSelectedCableId(null);
     setSelectedWallId(null);
     setSelectedTextId(null);
+    setAllSelected(false);
     setDraftStart(null);
     setDraftCablePts([]);
     setDraftCableFromId(null);
     setBlankModalOpen(false);
-    onChangeFloorPlan(blankPlan);
+    emitFloorPlan(blankPlan);
     window.setTimeout(() => fitToView(), 40);
-    showToast(`Nova planta em branco criada: ${formatNumberBR(wM, 1)} × ${formatNumberBR(hM, 1)} m (grade ${formatNumberBR(gridM, 1)} m).`);
+    showToast(`Planta "${activeSheet.name}" redefinida em branco: ${formatNumberBR(wM, 1)} × ${formatNumberBR(hM, 1)} m (grade ${formatNumberBR(gridM, 1)} m).`);
   };
 
   const handleApplyPlanDimensions = () => {
@@ -1018,6 +1292,12 @@ export function SmartPlanModule({
       panStartRef.current = { sx: e.clientX, sy: e.clientY, ox: pan.x, oy: pan.y };
       return;
     }
+    if (tool === 'eraser') {
+      eraserStrokeActiveRef.current = true;
+      dragSnapshotRef.current = cloneFp(fp);
+      dragMovedRef.current = false;
+      return;
+    }
     const raw = clientToSvg(e.clientX, e.clientY);
     const pt = getDraftTargetPt(raw);
 
@@ -1026,6 +1306,7 @@ export function SmartPlanModule({
       setSelectedCableId(null);
       setSelectedWallId(null);
       setSelectedTextId(null);
+      setAllSelected(false);
       return;
     }
     if (tool === 'scale') {
@@ -1100,6 +1381,32 @@ export function SmartPlanModule({
     const pt = getDraftTargetPt(raw);
     setCursorPt(pt);
 
+    if (dragAllRef.current) {
+      const { startSvg, orig } = dragAllRef.current;
+      const dx = snap({ x: raw.x - startSvg.x, y: 0 }).x;
+      const dy = snap({ x: 0, y: raw.y - startSvg.y }).y;
+      if (dx !== 0 || dy !== 0) {
+        dragMovedRef.current = true;
+        emitFloorPlan({
+          ...fp,
+          nodes: orig.nodes.map((n) => ({ ...n, x: n.x + dx, y: n.y + dy })),
+          walls: orig.walls.map((w) => ({
+            ...w,
+            x1: w.x1 + dx,
+            y1: w.y1 + dy,
+            x2: w.x2 + dx,
+            y2: w.y2 + dy,
+          })),
+          cables: orig.cables.map((c) => ({
+            ...c,
+            points: c.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+          })),
+          texts: orig.texts.map((t) => ({ ...t, x: t.x + dx, y: t.y + dy })),
+        });
+      }
+      return;
+    }
+
     if (dragNodeRef.current) {
       const { id, offsetX, offsetY } = dragNodeRef.current;
       const target = snap({ x: raw.x - offsetX, y: raw.y - offsetY });
@@ -1126,7 +1433,7 @@ export function SmartPlanModule({
                 ),
         };
       });
-      onChangeFloorPlan({ ...fp, nodes: updatedNodes, cables: updatedCables });
+      emitFloorPlan({ ...fp, nodes: updatedNodes, cables: updatedCables });
       return;
     }
 
@@ -1137,7 +1444,7 @@ export function SmartPlanModule({
         dragMovedRef.current = true;
         let deg = Math.round(((Math.atan2(raw.y - node.y, raw.x - node.x) * 180) / Math.PI + 360) % 360);
         if (shiftPressed) deg = Math.round(deg / 15) * 15;
-        onChangeFloorPlan({
+        emitFloorPlan({
           ...fp,
           nodes: fp.nodes.map((n) => (n.id === id ? { ...n, rotationDeg: deg % 360 } : n)),
         });
@@ -1160,16 +1467,16 @@ export function SmartPlanModule({
           x2: orig.x2 + dx,
           y2: orig.y2 + dy,
         };
-        onChangeFloorPlan({ ...fp, walls: fp.walls.map((w) => (w.id === id ? updated : w)) });
+        emitFloorPlan({ ...fp, walls: fp.walls.map((w) => (w.id === id ? updated : w)) });
       } else if (mode === 'p1') {
         const p1 = orthoActive ? applyOrthoLock({ x: orig.x2, y: orig.y2 }, snappedRaw) : snappedRaw;
-        onChangeFloorPlan({
+        emitFloorPlan({
           ...fp,
           walls: fp.walls.map((w) => (w.id === id ? { ...w, x1: p1.x, y1: p1.y } : w)),
         });
       } else if (mode === 'p2') {
         const p2 = orthoActive ? applyOrthoLock({ x: orig.x1, y: orig.y1 }, snappedRaw) : snappedRaw;
-        onChangeFloorPlan({
+        emitFloorPlan({
           ...fp,
           walls: fp.walls.map((w) => (w.id === id ? { ...w, x2: p2.x, y2: p2.y } : w)),
         });
@@ -1184,7 +1491,7 @@ export function SmartPlanModule({
         if (mode === 'ne' || mode === 'se') maxX = Math.max(snappedRaw.x, minX + minSize);
         if (mode === 'nw' || mode === 'ne') minY = Math.min(snappedRaw.y, maxY - minSize);
         if (mode === 'sw' || mode === 'se') maxY = Math.max(snappedRaw.y, minY + minSize);
-        onChangeFloorPlan({
+        emitFloorPlan({
           ...fp,
           walls: fp.walls.map((w) =>
             w.id === id ? { ...w, x1: minX, y1: minY, x2: maxX, y2: maxY } : w
@@ -1198,7 +1505,7 @@ export function SmartPlanModule({
       const { id, offsetX, offsetY } = dragTextRef.current;
       dragMovedRef.current = true;
       const target = snap({ x: raw.x - offsetX, y: raw.y - offsetY });
-      onChangeFloorPlan({
+      emitFloorPlan({
         ...fp,
         texts: fp.texts.map((t) => (t.id === id ? { ...t, x: target.x, y: target.y } : t)),
       });
@@ -1207,11 +1514,19 @@ export function SmartPlanModule({
 
   const handleSvgPointerUp = () => {
     if (dragMovedRef.current && dragSnapshotRef.current) {
-      setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), dragSnapshotRef.current!]);
+      const snapPrev = dragSnapshotRef.current;
+      setUndoStack((prev) => {
+        const updated = [...prev.slice(-(MAX_HISTORY - 1)), snapPrev];
+        undoBySheetRef.current[activeSheetId] = updated;
+        return updated;
+      });
       setRedoStack([]);
+      redoBySheetRef.current[activeSheetId] = [];
     }
     dragSnapshotRef.current = null;
     dragMovedRef.current = false;
+    eraserStrokeActiveRef.current = false;
+    dragAllRef.current = null;
     dragNodeRef.current = null;
     rotateNodeRef.current = null;
     dragWallRef.current = null;
@@ -1221,6 +1536,11 @@ export function SmartPlanModule({
 
   const handleNodePointerDown = (e: React.PointerEvent, node: FloorNode) => {
     e.stopPropagation();
+    if (tool === 'eraser') {
+      eraserStrokeActiveRef.current = true;
+      eraseElement('node', node.id);
+      return;
+    }
     if (tool === 'cable') {
       if (!draftCableFromId) {
         setDraftCableFromId(node.id);
@@ -1231,6 +1551,11 @@ export function SmartPlanModule({
       return;
     }
     if (tool === 'select') {
+      if (allSelected) {
+        beginDragSnapshot();
+        dragAllRef.current = { startSvg: clientToSvg(e.clientX, e.clientY), orig: cloneFp(fp) };
+        return;
+      }
       setSelectedNodeId(node.id);
       setSelectedCableId(null);
       setSelectedWallId(null);
@@ -1246,8 +1571,19 @@ export function SmartPlanModule({
     w: FloorWall,
     mode: 'move' | 'p1' | 'p2' | RoomCorner
   ) => {
+    if (tool === 'eraser') {
+      e.stopPropagation();
+      eraserStrokeActiveRef.current = true;
+      eraseElement('wall', w.id);
+      return;
+    }
     if (tool !== 'select') return;
     e.stopPropagation();
+    if (allSelected) {
+      beginDragSnapshot();
+      dragAllRef.current = { startSvg: clientToSvg(e.clientX, e.clientY), orig: cloneFp(fp) };
+      return;
+    }
     setSelectedWallId(w.id);
     setSelectedNodeId(null);
     setSelectedCableId(null);
@@ -1262,8 +1598,19 @@ export function SmartPlanModule({
   };
 
   const handleTextPointerDown = (e: React.PointerEvent, t: FloorTextNote) => {
+    if (tool === 'eraser') {
+      e.stopPropagation();
+      eraserStrokeActiveRef.current = true;
+      eraseElement('text', t.id);
+      return;
+    }
     if (tool !== 'select') return;
     e.stopPropagation();
+    if (allSelected) {
+      beginDragSnapshot();
+      dragAllRef.current = { startSvg: clientToSvg(e.clientX, e.clientY), orig: cloneFp(fp) };
+      return;
+    }
     setSelectedTextId(t.id);
     setSelectedNodeId(null);
     setSelectedCableId(null);
@@ -1306,7 +1653,7 @@ export function SmartPlanModule({
   };
 
   const toggleLayer = (key: keyof FloorPlanLayers) => {
-    onChangeFloorPlan({ ...fp, layers: { ...fp.layers, [key]: !fp.layers[key] } });
+    emitFloorPlan({ ...fp, layers: { ...fp.layers, [key]: !fp.layers[key] } });
   };
 
   const totalPlanCablesM = fp.cables.reduce((acc, c) => acc + c.estimatedLengthM, 0);
@@ -1331,11 +1678,16 @@ export function SmartPlanModule({
     { id: 'cable', label: 'Traçar Cabo', icon: Cable },
     { id: 'measure', label: 'Medir Dist.', icon: Ruler },
     { id: 'text', label: 'Texto', icon: Type },
+    { id: 'eraser', label: 'Borracha (Apagar)', icon: Eraser },
   ];
 
   const handleExport = async (format: 'a4' | 'a3') => {
-    const ok = await exportFloorPlanPdf(svgRef.current, project, format);
-    if (ok) showToast(`Planta exportada em PDF ${format.toUpperCase()}.`);
+    const ok = await exportFloorPlanPdf(
+      [{ name: activeSheet.name, sheet: activeSheet, svgEl: svgRef.current }],
+      project,
+      format
+    );
+    if (ok) showToast(`Planta "${activeSheet.name}" exportada em PDF ${format.toUpperCase()}.`);
     else showToast('Não foi possível gerar o PDF da planta.');
   };
 
@@ -1403,12 +1755,20 @@ export function SmartPlanModule({
             {importingBg ? 'Importando…' : 'Importar Planta'}
           </button>
           <button
+            className={`${btnSecondaryCls} px-2.5 py-1.5 text-xs text-red-700 hover:bg-red-50 hover:border-red-300`}
+            onClick={() => setClearModalOpen(true)}
+            title="Limpar desenhos ou tudo da planta atual"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Limpar Planta
+          </button>
+          <button
             className={`${btnSecondaryCls} px-2.5 py-1.5 text-xs`}
             onClick={() => {
               onSyncProjectFromPlan();
-              showToast('Cálculos do projeto atualizados com os dados da planta!');
+              showToast('Cálculos do projeto atualizados com todas as plantas!');
             }}
-            title="Sincronizar câmeras, switches e distâncias com os cálculos do projeto"
+            title="Sincronizar câmeras, switches e distâncias de todas as plantas com o projeto"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Sincronizar
@@ -1428,6 +1788,105 @@ export function SmartPlanModule({
             </button>
           ) : null}
         </div>
+      </div>
+
+      {/* Multi-floor-plan tabs bar (unlimited sheets) */}
+      <div className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0">
+        {sheets.map((s) => {
+          const isActive = s.id === activeSheetId;
+          const isRenaming = renamingSheetId === s.id;
+          return (
+            <div
+              key={s.id}
+              onClick={() => !isRenaming && handleSwitchSheet(s.id)}
+              onDoubleClick={() => {
+                setRenamingSheetId(s.id);
+                setRenameDraft(s.name);
+              }}
+              className={`group flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-colors shrink-0 cursor-pointer ${
+                isActive
+                  ? 'bg-[#0B1B34] text-white border-[#0B1B34]'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+              title="Clique para alternar · Duplo clique para renomear"
+            >
+              {isRenaming ? (
+                <input
+                  autoFocus
+                  value={renameDraft}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onBlur={handleCommitRenameSheet}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleCommitRenameSheet();
+                    if (e.key === 'Escape') setRenamingSheetId(null);
+                  }}
+                  className="w-28 px-1.5 py-0.5 rounded bg-white text-[#0B1B34] border border-sky-400 text-xs font-semibold outline-none"
+                />
+              ) : (
+                <>
+                  <span className="max-w-[140px] truncate">{s.name}</span>
+                  <span
+                    className={`text-[10px] font-mono px-1 rounded ${
+                      isActive ? 'bg-white/15 text-sky-200' : 'bg-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {s.nodes.filter((n) => n.type === 'camera').length}
+                  </span>
+                  {isActive ? (
+                    <span className="inline-flex items-center gap-0.5 ml-0.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRenamingSheetId(s.id);
+                          setRenameDraft(s.name);
+                        }}
+                        className="p-0.5 rounded hover:bg-white/20 text-sky-200 hover:text-white cursor-pointer"
+                        title="Renomear planta"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDuplicateSheet(s.id);
+                        }}
+                        className="p-0.5 rounded hover:bg-white/20 text-sky-200 hover:text-white cursor-pointer"
+                        title="Duplicar planta"
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
+                      {sheets.length > 1 ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeleteSheetConfirmId(s.id);
+                          }}
+                          className="p-0.5 rounded hover:bg-red-500/80 text-sky-200 hover:text-white cursor-pointer"
+                          title="Excluir planta"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      ) : null}
+                    </span>
+                  ) : null}
+                </>
+              )}
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          onClick={handleAddSheet}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-dashed border-[#0284C7] text-[#0284C7] hover:bg-sky-50 text-xs font-semibold shrink-0 cursor-pointer"
+          title="Adicionar nova aba de planta baixa"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Nova Planta
+        </button>
       </div>
 
       {statusNotice ? (
@@ -1557,7 +2016,20 @@ export function SmartPlanModule({
               )}
               {tool === 'select' && (
                 <span>
-                  Arraste para mover · Use alças para redimensionar/girar · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Ctrl+Z/Y</kbd> · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Ctrl+D</kbd> · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Del</kbd>
+                  {allSelected ? (
+                    <strong className="text-[#0284C7]">
+                      Tudo selecionado ({fp.nodes.length + fp.walls.length + fp.cables.length + fp.texts.length} itens) — arraste para mover o conjunto ou pressione Del para apagar.
+                    </strong>
+                  ) : (
+                    <>
+                      Arraste para mover · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Ctrl+A</kbd> tudo · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Ctrl+Z/Y</kbd> · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Ctrl+D</kbd> · <kbd className="font-mono bg-white border border-slate-300 rounded px-1">Del</kbd>
+                    </>
+                  )}
+                </span>
+              )}
+              {tool === 'eraser' && (
+                <span className="text-red-700 font-semibold">
+                  Modo Borracha: clique ou arraste sobre paredes, câmeras, cabos, pontos ou textos para apagar (Ctrl+Z desfaz).
                 </span>
               )}
               {(tool === 'camera' || tool === 'switch' || tool === 'rack' || tool === 'nvr' || tool === 'point' || tool === 'electrical') && (
@@ -1593,6 +2065,18 @@ export function SmartPlanModule({
               >
                 <Redo2 className="w-3.5 h-3.5" />
               </button>
+              <button
+                onClick={handleSelectAll}
+                className={`px-1.5 py-1 rounded border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                  allSelected
+                    ? 'bg-[#0284C7] text-white border-[#0284C7]'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+                title="Selecionar tudo na planta atual (Ctrl+A)"
+              >
+                <CheckSquare className="w-3 h-3" />
+                Tudo
+              </button>
               {(selectedNodeId || selectedWallId || selectedTextId) ? (
                 <button
                   onClick={handleDuplicateSelected}
@@ -1606,7 +2090,7 @@ export function SmartPlanModule({
               <span className="w-px h-4 bg-slate-300 mx-0.5" />
 
               <button
-                onClick={() => onChangeFloorPlan({ ...fp, snapToGrid: !fp.snapToGrid })}
+                onClick={() => emitFloorPlan({ ...fp, snapToGrid: !fp.snapToGrid })}
                 className={`px-2 py-1 rounded border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
                   fp.snapToGrid ? 'bg-[#0B1B34] text-white border-[#0B1B34]' : 'bg-white text-slate-600 border-slate-300'
                 }`}
@@ -1616,7 +2100,7 @@ export function SmartPlanModule({
                 Snap
               </button>
               <button
-                onClick={() => onChangeFloorPlan({ ...fp, orthoLock: !fp.orthoLock })}
+                onClick={() => emitFloorPlan({ ...fp, orthoLock: !fp.orthoLock })}
                 className={`px-2 py-1 rounded border text-[11px] font-medium cursor-pointer ${
                   fp.orthoLock ? 'bg-[#0284C7] text-white border-[#0284C7]' : 'bg-white text-slate-600 border-slate-300'
                 }`}
@@ -1735,17 +2219,20 @@ export function SmartPlanModule({
                 {/* Walls & Rooms Layer */}
                 {fp.layers.walls
                   ? fp.walls.map((w) => {
-                      const isSel = selectedWallId === w.id;
+                      const isSel = selectedWallId === w.id || allSelected;
+                      const isEraseHover = tool === 'eraser' && hoveredEraseKey === `wall:${w.id}`;
                       if (w.kind === 'room') {
                         const x = Math.min(w.x1, w.x2);
                         const y = Math.min(w.y1, w.y2);
                         const rw = Math.abs(w.x2 - w.x1);
                         const rh = Math.abs(w.y2 - w.y1);
                         const preset = getRoomPreset(w.roomType);
-                        const fill = bgDataUrl
+                        const fill = isEraseHover
+                          ? 'rgba(220,38,38,0.16)'
+                          : bgDataUrl
                           ? 'rgba(241,245,249,0.22)'
                           : w.color || preset.color;
-                        const stroke = isSel ? '#0284C7' : preset.stroke;
+                        const stroke = isEraseHover ? '#DC2626' : isSel ? '#0284C7' : preset.stroke;
                         const corners: { id: RoomCorner; cx: number; cy: number; cursor: string }[] = [
                           { id: 'nw', cx: x, cy: y, cursor: 'nwse-resize' },
                           { id: 'ne', cx: x + rw, cy: y, cursor: 'nesw-resize' },
@@ -1761,11 +2248,27 @@ export function SmartPlanModule({
                               height={rh}
                               fill={fill}
                               stroke={stroke}
-                              strokeWidth={isSel ? 3.5 : 2.5}
-                              className={tool === 'select' ? 'cursor-move' : undefined}
+                              strokeWidth={isEraseHover || isSel ? 3.5 : 2.5}
+                              strokeDasharray={allSelected && !isEraseHover ? '6 3' : undefined}
+                              className={
+                                tool === 'eraser'
+                                  ? 'cursor-crosshair'
+                                  : tool === 'select'
+                                  ? 'cursor-move'
+                                  : undefined
+                              }
+                              onPointerEnter={() => {
+                                if (tool === 'eraser') {
+                                  if (eraserStrokeActiveRef.current) eraseElement('wall', w.id);
+                                  else setHoveredEraseKey(`wall:${w.id}`);
+                                }
+                              }}
+                              onPointerLeave={() => {
+                                if (hoveredEraseKey === `wall:${w.id}`) setHoveredEraseKey(null);
+                              }}
                               onPointerDown={(e) => handleWallPointerDown(e, w, 'move')}
                             />
-                            {isSel ? (
+                            {selectedWallId === w.id && !allSelected ? (
                               <>
                                 {corners.map((c) => (
                                   <rect
@@ -1806,7 +2309,7 @@ export function SmartPlanModule({
                       const my = (w.y1 + w.y2) / 2;
                       return (
                         <g key={w.id}>
-                          {/* Wide hit target for easy selection/dragging */}
+                          {/* Wide hit target for easy selection/dragging/erasing */}
                           <line
                             x1={w.x1}
                             y1={w.y1}
@@ -1815,7 +2318,22 @@ export function SmartPlanModule({
                             stroke="transparent"
                             strokeWidth="14"
                             strokeLinecap="round"
-                            className={tool === 'select' ? 'cursor-move' : undefined}
+                            className={
+                              tool === 'eraser'
+                                ? 'cursor-crosshair'
+                                : tool === 'select'
+                                ? 'cursor-move'
+                                : undefined
+                            }
+                            onPointerEnter={() => {
+                              if (tool === 'eraser') {
+                                if (eraserStrokeActiveRef.current) eraseElement('wall', w.id);
+                                else setHoveredEraseKey(`wall:${w.id}`);
+                              }
+                            }}
+                            onPointerLeave={() => {
+                              if (hoveredEraseKey === `wall:${w.id}`) setHoveredEraseKey(null);
+                            }}
                             onPointerDown={(e) => handleWallPointerDown(e, w, 'move')}
                           />
                           <line
@@ -1823,12 +2341,12 @@ export function SmartPlanModule({
                             y1={w.y1}
                             x2={w.x2}
                             y2={w.y2}
-                            stroke={isSel ? '#0284C7' : '#1E293B'}
-                            strokeWidth={isSel ? 5.5 : 4.2}
+                            stroke={isEraseHover ? '#DC2626' : isSel ? '#0284C7' : '#1E293B'}
+                            strokeWidth={isEraseHover || isSel ? 5.5 : 4.2}
                             strokeLinecap="round"
                             pointerEvents="none"
                           />
-                          {isSel ? (
+                          {selectedWallId === w.id && !allSelected ? (
                             <>
                               <circle
                                 cx={w.x1}
@@ -1998,33 +2516,50 @@ export function SmartPlanModule({
                 {/* Cables Layer */}
                 {fp.layers.cables
                   ? fp.cables.map((c) => {
-                      const isSel = selectedCableId === c.id;
+                      const isSel = selectedCableId === c.id || allSelected;
+                      const isEraseHover = tool === 'eraser' && hoveredEraseKey === `cable:${c.id}`;
                       const d = c.points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
                       const mid = c.points[Math.floor(c.points.length / 2)] || c.points[0];
                       const withSlack = c.category === 'Fibra Óptica' ? c.estimatedLengthM : applySlack(c.estimatedLengthM, slackPercent);
                       const warn = c.category !== 'Fibra Óptica' && withSlack > CABLE_PERMANENT_LIMIT_M;
                       const crit = c.category !== 'Fibra Óptica' && withSlack > CABLE_CHANNEL_LIMIT_M;
-                      const stroke = isSel ? '#0B1B34' : crit ? '#DC2626' : c.color;
+                      const stroke = isEraseHover ? '#DC2626' : isSel ? '#0B1B34' : crit ? '#DC2626' : c.color;
                       return (
                         <g
                           key={c.id}
+                          onPointerEnter={() => {
+                            if (tool === 'eraser') {
+                              if (eraserStrokeActiveRef.current) eraseElement('cable', c.id);
+                              else setHoveredEraseKey(`cable:${c.id}`);
+                            }
+                          }}
+                          onPointerLeave={() => {
+                            if (hoveredEraseKey === `cable:${c.id}`) setHoveredEraseKey(null);
+                          }}
                           onPointerDown={(e) => {
+                            if (tool === 'eraser') {
+                              e.stopPropagation();
+                              eraserStrokeActiveRef.current = true;
+                              eraseElement('cable', c.id);
+                              return;
+                            }
                             if (tool === 'select') {
                               e.stopPropagation();
                               setSelectedCableId(c.id);
                               setSelectedNodeId(null);
                               setSelectedWallId(null);
                               setSelectedTextId(null);
+                              setAllSelected(false);
                             }
                           }}
-                          className="cursor-pointer"
+                          className={tool === 'eraser' ? 'cursor-crosshair' : 'cursor-pointer'}
                         >
                           <path d={d} fill="none" stroke="transparent" strokeWidth="10" />
                           <path
                             d={d}
                             fill="none"
                             stroke={stroke}
-                            strokeWidth={isSel ? 3.8 : c.category === 'Fibra Óptica' ? 3 : 2.3}
+                            strokeWidth={isEraseHover || isSel ? 3.8 : c.category === 'Fibra Óptica' ? 3 : 2.3}
                             strokeDasharray={c.category === 'Fibra Óptica' ? '8 4' : undefined}
                           />
                           {fp.layers.labels && mid ? (
@@ -2035,8 +2570,8 @@ export function SmartPlanModule({
                                 width="72"
                                 height="15"
                                 rx="3"
-                                fill={crit ? '#FEF2F2' : warn ? '#FFFBEB' : '#FFFFFF'}
-                                stroke={crit ? '#DC2626' : warn ? '#D97706' : stroke}
+                                fill={isEraseHover || crit ? '#FEF2F2' : warn ? '#FFFBEB' : '#FFFFFF'}
+                                stroke={isEraseHover || crit ? '#DC2626' : warn ? '#D97706' : stroke}
                                 strokeWidth="0.9"
                               />
                               <text
@@ -2045,7 +2580,7 @@ export function SmartPlanModule({
                                 textAnchor="middle"
                                 fontSize="8"
                                 fontWeight="600"
-                                fill={crit ? '#DC2626' : warn ? '#92400E' : '#0B1B34'}
+                                fill={isEraseHover || crit ? '#DC2626' : warn ? '#92400E' : '#0B1B34'}
                                 fontFamily="IBM Plex Mono, monospace"
                               >
                                 {c.code} · {formatNumberBR(withSlack, 1)} m
@@ -2074,15 +2609,34 @@ export function SmartPlanModule({
                   const isCam = n.type === 'camera';
                   if (isCam && !fp.layers.cameras) return null;
                   if (!isCam && !fp.layers.infra) return null;
-                  const isSel = selectedNodeId === n.id;
+                  const isSel = selectedNodeId === n.id || allSelected;
+                  const isEraseHover = tool === 'eraser' && hoveredEraseKey === `node:${n.id}`;
 
                   return (
                     <g
                       key={n.id}
                       transform={`translate(${n.x}, ${n.y})`}
+                      onPointerEnter={() => {
+                        if (tool === 'eraser') {
+                          if (eraserStrokeActiveRef.current) eraseElement('node', n.id);
+                          else setHoveredEraseKey(`node:${n.id}`);
+                        }
+                      }}
+                      onPointerLeave={() => {
+                        if (hoveredEraseKey === `node:${n.id}`) setHoveredEraseKey(null);
+                      }}
                       onPointerDown={(e) => handleNodePointerDown(e, n)}
-                      className="cursor-pointer"
+                      className={tool === 'eraser' ? 'cursor-crosshair' : 'cursor-pointer'}
                     >
+                      {isEraseHover ? (
+                        <circle
+                          r={Math.max(18, 26 * (fp.iconScale ?? DEFAULT_ICON_SCALE))}
+                          fill="rgba(220,38,38,0.2)"
+                          stroke="#DC2626"
+                          strokeWidth="2"
+                          pointerEvents="none"
+                        />
+                      ) : null}
                       <FloorPlanMarkerSvg
                         node={n}
                         scale={fp.iconScale ?? DEFAULT_ICON_SCALE}
@@ -2151,10 +2705,11 @@ export function SmartPlanModule({
                       })
                   : null}
 
-                {/* Free Text Notes (selectable, draggable, editable, rotatable) */}
+                {/* Free Text Notes (selectable, draggable, editable, rotatable, erasable) */}
                 {fp.layers.labels
                   ? fp.texts.map((t) => {
-                      const isSel = selectedTextId === t.id;
+                      const isSel = selectedTextId === t.id || allSelected;
+                      const isEraseHover = tool === 'eraser' && hoveredEraseKey === `text:${t.id}`;
                       const fs = t.fontSize || 12;
                       const rot = t.rotationDeg || 0;
                       const estW = Math.max(36, t.text.length * fs * 0.58 + 10);
@@ -2162,18 +2717,33 @@ export function SmartPlanModule({
                         <g
                           key={t.id}
                           transform={`translate(${t.x}, ${t.y}) rotate(${rot})`}
-                          className={tool === 'select' ? 'cursor-move' : undefined}
+                          className={
+                            tool === 'eraser'
+                              ? 'cursor-crosshair'
+                              : tool === 'select'
+                              ? 'cursor-move'
+                              : undefined
+                          }
+                          onPointerEnter={() => {
+                            if (tool === 'eraser') {
+                              if (eraserStrokeActiveRef.current) eraseElement('text', t.id);
+                              else setHoveredEraseKey(`text:${t.id}`);
+                            }
+                          }}
+                          onPointerLeave={() => {
+                            if (hoveredEraseKey === `text:${t.id}`) setHoveredEraseKey(null);
+                          }}
                           onPointerDown={(e) => handleTextPointerDown(e, t)}
                         >
-                          {isSel ? (
+                          {isSel || isEraseHover ? (
                             <rect
                               x={-5}
                               y={-fs}
                               width={estW}
                               height={fs + 7}
                               rx="2"
-                              fill="rgba(2,132,199,0.08)"
-                              stroke="#0284C7"
+                              fill={isEraseHover ? 'rgba(220,38,38,0.16)' : 'rgba(2,132,199,0.08)'}
+                              stroke={isEraseHover ? '#DC2626' : '#0284C7'}
                               strokeWidth="1.2"
                               strokeDasharray="4 2"
                             />
@@ -2183,7 +2753,7 @@ export function SmartPlanModule({
                             y="0"
                             fontSize={fs}
                             fontWeight="600"
-                            fill={t.color || '#334155'}
+                            fill={isEraseHover ? '#DC2626' : t.color || '#334155'}
                             fontFamily="Public Sans, sans-serif"
                           >
                             {t.text}
@@ -2354,6 +2924,36 @@ export function SmartPlanModule({
                   className="w-full mt-1"
                 />
               </label>
+              <div className="space-y-1 text-xs">
+                <span className="flex items-center gap-1 text-slate-600 font-medium">
+                  <FlipHorizontal2 className="w-3.5 h-3.5 text-[#0284C7]" />
+                  Espelhar (↔)
+                </span>
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => updateSelectedNode({ flipX: true })}
+                    className={`py-1.5 px-2 rounded border font-semibold cursor-pointer ${
+                      selectedNode.flipX
+                        ? 'bg-[#0B1B34] text-white border-[#0B1B34]'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    ← Virado p/ Esquerda
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateSelectedNode({ flipX: false })}
+                    className={`py-1.5 px-2 rounded border font-semibold cursor-pointer ${
+                      !selectedNode.flipX
+                        ? 'bg-[#0B1B34] text-white border-[#0B1B34]'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Virado p/ Direita →
+                  </button>
+                </div>
+              </div>
               {selectedNode.type === 'camera' ? (
                 <>
                   <label className="block text-xs">
@@ -2591,6 +3191,7 @@ export function SmartPlanModule({
                                 photoUrl: selectedNode.photoUrl,
                                 photoShape: selectedNode.photoShape,
                                 iconColor: selectedNode.iconColor,
+                                flipX: selectedNode.flipX,
                               }
                             : n
                         ),
@@ -3099,7 +3700,7 @@ export function SmartPlanModule({
                     max={150}
                     step={5}
                     value={Math.round((fp.iconScale ?? DEFAULT_ICON_SCALE) * 100)}
-                    onChange={(e) => onChangeFloorPlan({ ...fp, iconScale: Number(e.target.value) / 100 })}
+                    onChange={(e) => emitFloorPlan({ ...fp, iconScale: Number(e.target.value) / 100 })}
                     className="w-full"
                   />
                   <div className="grid grid-cols-3 gap-1.5 text-[11px]">
@@ -3115,7 +3716,7 @@ export function SmartPlanModule({
                         <button
                           key={lbl}
                           type="button"
-                          onClick={() => onChangeFloorPlan({ ...fp, iconScale: val })}
+                          onClick={() => emitFloorPlan({ ...fp, iconScale: val })}
                           className={`py-1 rounded border font-semibold cursor-pointer ${
                             active
                               ? 'bg-[#0B1B34] text-white border-[#0B1B34]'
@@ -3146,7 +3747,7 @@ export function SmartPlanModule({
                           key={mode}
                           type="button"
                           onClick={() =>
-                            onChangeFloorPlan({
+                            emitFloorPlan({
                               ...fp,
                               fovMode: mode,
                               layers: { ...fp.layers, fov: mode !== 'hidden' },
@@ -3172,7 +3773,7 @@ export function SmartPlanModule({
                     <input
                       type="checkbox"
                       checked={fp.legendVisible ?? true}
-                      onChange={(e) => onChangeFloorPlan({ ...fp, legendVisible: e.target.checked })}
+                      onChange={(e) => emitFloorPlan({ ...fp, legendVisible: e.target.checked })}
                       className="rounded border-slate-300 text-[#0284C7]"
                     />
                   </label>
@@ -3191,7 +3792,7 @@ export function SmartPlanModule({
                           <button
                             key={pos}
                             type="button"
-                            onClick={() => onChangeFloorPlan({ ...fp, legendPosition: pos })}
+                            onClick={() => emitFloorPlan({ ...fp, legendPosition: pos })}
                             className={`py-1 rounded border font-medium cursor-pointer ${
                               active
                                 ? 'bg-slate-800 text-white border-slate-800'
@@ -3362,6 +3963,90 @@ export function SmartPlanModule({
               </button>
               <button className={btnPrimaryCls} onClick={handleCreateBlankPlan}>
                 {hasExistingContent ? 'Substituir e Criar' : 'Criar Planta'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* In-app modal: Limpar Planta Atual */}
+      {clearModalOpen ? (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-lg bg-white border border-slate-200 shadow-xl p-5 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0B1B34]">
+                  Limpar Planta “{activeSheet.name}”
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Escolha o que deseja remover nesta aba. As demais plantas do projeto não serão afetadas.
+                </p>
+              </div>
+              <button
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                onClick={() => setClearModalOpen(false)}
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => void handleClearCurrentPlan(false)}
+                className={`${btnSecondaryCls} w-full justify-between py-2.5 px-3 text-xs`}
+              >
+                <span className="font-semibold text-[#0B1B34]">Limpar desenhos (manter fundo)</span>
+                <span className="text-slate-500">Ctrl+Z desfaz</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleClearCurrentPlan(true)}
+                className="w-full inline-flex items-center justify-between rounded-md border border-red-300 bg-red-50 hover:bg-red-100 text-red-800 px-3 py-2.5 text-xs font-semibold cursor-pointer"
+              >
+                <span>Limpar tudo (desenhos + fundo)</span>
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="flex justify-end pt-1">
+              <button className={btnSecondaryCls} onClick={() => setClearModalOpen(false)}>
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* In-app modal: Confirmar Exclusão de Aba de Planta */}
+      {deleteSheetConfirmId ? (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-sm rounded-lg bg-white border border-slate-200 shadow-xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#0B1B34]">Excluir Planta?</h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  A aba <strong>“{sheets.find((s) => s.id === deleteSheetConfirmId)?.name || 'Planta'}”</strong> e sua imagem de fundo serão removidas deste projeto.
+                </p>
+              </div>
+              <button
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                onClick={() => setDeleteSheetConfirmId(null)}
+                aria-label="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button className={btnSecondaryCls} onClick={() => setDeleteSheetConfirmId(null)}>
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDeleteSheet()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-red-600 hover:bg-red-700 text-white px-3.5 py-2 text-xs font-semibold cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Excluir Planta
               </button>
             </div>
           </div>

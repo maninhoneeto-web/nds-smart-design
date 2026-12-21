@@ -1,5 +1,5 @@
 import { FileDown } from 'lucide-react';
-import type { ProjectCalculations } from '../../engine/calculations';
+import { sanitizeBitrateMbps, type ProjectCalculations } from '../../engine/calculations';
 import {
   formatDateBR,
   formatDiskAllocation,
@@ -141,7 +141,7 @@ export function TopologySvgCanvas({
               {g.quantity}× {g.cameraType} ({g.resolution === 'Personalizada' ? 'Pers.' : g.resolution})
             </text>
             <text x="12" y="34" fontSize="9" fill="#64748B" fontFamily="IBM Plex Mono, monospace">
-              {formatNumberBR(g.quantity * g.bitrateMbps, 1)} Mbps · {formatNumberBR(g.quantity * g.powerWatts, 0)} W · {g.codec}
+              {formatNumberBR(g.quantity * sanitizeBitrateMbps(g.bitrateMbps), 1)} Mbps · {formatNumberBR(g.quantity * g.powerWatts, 0)} W · {g.codec}
             </text>
           </g>
         );

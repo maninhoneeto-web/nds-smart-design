@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   Activity,
   Briefcase,
@@ -30,12 +37,16 @@ import {
 import { auth, googleProvider, testConnection } from './lib/firebase';
 import { loadCompanyProfile, saveCompanyProfile } from './lib/companyStore';
 import { loadFloorPlanBackground } from './lib/floorPlanBgStore';
-import { hasFloorPlanContent } from './lib/floorPlanUtils';
+import {
+  getFloorPlanSheets,
+  hasFloorPlanSheetContent,
+} from './lib/floorPlanUtils';
 import {
   exportCommercialProposalPdf,
   exportFloorPlanPdf,
   exportTechnicalReportPdf,
   exportUnifiedPdf,
+  type FloorPlanPdfEntry,
 } from './lib/pdfExport';
 import { exportFullProjectBundle, importFullProjectBundle } from './lib/projectBackup';
 import {
@@ -126,16 +137,40 @@ function WorkspaceShell() {
   const [toast, setToast] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [pdfCenterOpen, setPdfCenterOpen] = useState(false);
-  const [activeFloorPlanBg, setActiveFloorPlanBg] = useState<string | null>(null);
+  const [sheetBgMap, setSheetBgMap] = useState<Record<string, string>>({});
 
   const topologySvgRef = useRef<SVGSVGElement | null>(null);
   const offscreenTopoRef = useRef<SVGSVGElement | null>(null);
-  const offscreenFloorPlanRef = useRef<SVGSVGElement | null>(null);
+  const offscreenFloorPlanRefs = useRef<Record<string, SVGSVGElement | null>>({});
   const localAutosaveTimerRef = useRef<number | null>(null);
   const cloudAutosaveTimerRef = useRef<number | null>(null);
   const pendingSaveRef = useRef<ProjectRecord | null>(null);
   const projectsRef = useRef<ProjectRecord[]>(projects);
   const activeProjectIdRef = useRef<string>(activeProject.id);
+
+  const floorPlanSheetIdsKey = useMemo(
+    () => getFloorPlanSheets(activeProject.floorPlan).map((s) => s.id).join('|'),
+    [activeProject.floorPlan]
+  );
+
+  const refreshAllSheetBackgrounds = useCallback(async (proj: ProjectRecord) => {
+    const sheets = getFloorPlanSheets(proj.floorPlan);
+    const entries = await Promise.all(
+      sheets.map(async (s, idx) => {
+        try {
+          const data = await loadFloorPlanBackground(proj.id, s.id, idx === 0);
+          return [s.id, data] as const;
+        } catch {
+          return [s.id, null] as const;
+        }
+      })
+    );
+    const map: Record<string, string> = {};
+    entries.forEach(([id, data]) => {
+      if (data) map[id] = data;
+    });
+    return map;
+  }, []);
 
   useEffect(() => {
     projectsRef.current = projects;
@@ -144,32 +179,57 @@ function WorkspaceShell() {
   useEffect(() => {
     activeProjectIdRef.current = activeProject.id;
     let alive = true;
-    loadFloorPlanBackground(activeProject.id)
-      .then((bg) => {
-        if (alive) setActiveFloorPlanBg(bg);
-      })
-      .catch(() => {
-        if (alive) setActiveFloorPlanBg(null);
-      });
+    refreshAllSheetBackgrounds(activeProject).then((map) => {
+      if (alive) setSheetBgMap(map);
+    });
     return () => {
       alive = false;
     };
-  }, [activeProject.id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProject.id, floorPlanSheetIdsKey, refreshAllSheetBackgrounds]);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3200);
   }, []);
 
-  // Boot Firebase connectivity check & auth listener
+  const getFriendlyAuthError = useCallback((code?: string): string => {
+    switch (code) {
+      case 'auth/popup-closed-by-user':
+        return 'Login cancelado. Você pode continuar usando o app normalmente no modo local.';
+      case 'auth/popup-blocked':
+      case 'auth/cancelled-popup-request':
+      case 'auth/operation-not-supported-in-this-environment':
+        return 'O navegador bloqueou a janela de login. Abra o app em uma nova aba ou continue no modo local.';
+      case 'auth/unauthorized-domain':
+        return 'Este domínio ainda não está autorizado para login Google. Verifique os domínios autorizados no Firebase (ex.: nds-smart-design.vercel.app) — o modo local segue liberado.';
+      case 'auth/network-request-failed':
+        return 'Sem conexão para autenticar com o Google. Você pode continuar trabalhando no modo local.';
+      default:
+        return 'Não foi possível entrar com o Google agora. Você pode continuar usando o app normalmente no modo local.';
+    }
+  }, []);
+
+  // Boot Firebase connectivity check, redirect result handler & auth listener
   useEffect(() => {
     testConnection();
+    getRedirectResult(auth)
+      .then((res) => {
+        if (res?.user) {
+          notify('Conectado com Google — sincronização em nuvem ativada.');
+        }
+      })
+      .catch((err) => {
+        const code = (err as { code?: string })?.code;
+        console.warn('Redirect sign-in error:', code || err);
+        notify(getFriendlyAuthError(code));
+      });
     const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
       setAuthReady(true);
     });
     return unsub;
-  }, []);
+  }, [getFriendlyAuthError, notify]);
 
   // Load workspace records (Firestore when authenticated, localStorage otherwise)
   useEffect(() => {
@@ -510,8 +570,31 @@ function WorkspaceShell() {
       await signInWithPopup(auth, googleProvider);
       notify('Conectado com Google — sincronização em nuvem ativada.');
     } catch (err) {
-      console.error(err);
-      notify('Login cancelado ou bloqueado pelo navegador.');
+      const code = (err as { code?: string })?.code;
+      const shouldTryRedirect =
+        code === 'auth/popup-blocked' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/operation-not-supported-in-this-environment';
+      let isInIframe = false;
+      try {
+        isInIframe = window.self !== window.top;
+      } catch {
+        isInIframe = true;
+      }
+      if (shouldTryRedirect && !isInIframe) {
+        try {
+          notify('Redirecionando para o login Google…');
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirErr) {
+          const redirCode = (redirErr as { code?: string })?.code;
+          console.warn('Google redirect fallback failed:', redirCode || redirErr);
+          notify(getFriendlyAuthError(redirCode));
+          return;
+        }
+      }
+      console.warn('Google sign-in failed:', code || err);
+      notify(getFriendlyAuthError(code));
     }
   };
 
@@ -563,15 +646,17 @@ function WorkspaceShell() {
 
   const handleSyncProjectFromPlan = () => {
     updateActiveProject((prev) => {
-      const camNodes = prev.floorPlan.nodes.filter((n) => n.type === 'camera');
-      // Update switch camera assignments from linked cameras when assigned
+      const allCamNodes = getFloorPlanSheets(prev.floorPlan).flatMap((s) =>
+        s.nodes.filter((n) => n.type === 'camera')
+      );
+      // Update switch camera assignments from linked cameras across all sheets
       const updatedSwitches = prev.switches.map((sw) => {
-        const linked = camNodes.filter((n) => n.switchId === sw.id);
+        const linked = allCamNodes.filter((n) => n.switchId === sw.id);
         return linked.length > 0 ? { ...sw, assignedCameraCount: linked.length } : sw;
       });
-      // Update camera group quantities only if user placed more cameras than group total
+      // Update camera group quantities only if total placed cameras exceed group total
       const updatedGroups = prev.cameraGroups.map((g) => {
-        const placedForGroup = camNodes.filter((n) => n.cameraGroupId === g.id).length;
+        const placedForGroup = allCamNodes.filter((n) => n.cameraGroupId === g.id).length;
         return placedForGroup > g.quantity ? { ...g, quantity: placedForGroup } : g;
       });
       return {
@@ -613,28 +698,43 @@ function WorkspaceShell() {
     return missing;
   }, [activeProject.address, activeProject.clientName, activeProject.companyName]);
 
-  const hasFloorPlan = useMemo(
-    () => hasFloorPlanContent(activeProject.floorPlan, activeFloorPlanBg),
-    [activeProject.floorPlan, activeFloorPlanBg]
+  const allFloorPlanSheets = useMemo(
+    () => getFloorPlanSheets(activeProject.floorPlan),
+    [activeProject.floorPlan]
   );
 
+  const nonEmptySheets = useMemo(
+    () => allFloorPlanSheets.filter((s) => hasFloorPlanSheetContent(s, sheetBgMap[s.id])),
+    [allFloorPlanSheets, sheetBgMap]
+  );
+
+  const floorPlanReadyCount = nonEmptySheets.length;
+  const hasFloorPlan = floorPlanReadyCount > 0;
+
+  const getFloorPlanPdfEntries = useCallback((): FloorPlanPdfEntry[] => {
+    return nonEmptySheets.map((s) => ({
+      name: s.name,
+      sheet: s,
+      svgEl: offscreenFloorPlanRefs.current[s.id] || null,
+    }));
+  }, [nonEmptySheets]);
+
   const openPdfCenter = useCallback(() => {
-    loadFloorPlanBackground(activeProject.id)
-      .then((bg) => setActiveFloorPlanBg(bg))
-      .catch(() => {});
+    refreshAllSheetBackgrounds(activeProject).then((map) => setSheetBgMap(map));
     setPdfCenterOpen(true);
-  }, [activeProject.id]);
+  }, [activeProject, refreshAllSheetBackgrounds]);
 
   const runExportUnifiedPdf = async (sections: PdfSectionsSelection) => {
     setExportingPdf(true);
     try {
       const targetTopo = topologySvgRef.current || offscreenTopoRef.current;
-      const { exportedFloorPlan } = await exportUnifiedPdf({
+      const entries = getFloorPlanPdfEntries();
+      const { exportedFloorPlan, floorPlanCount } = await exportUnifiedPdf({
         project: activeProject,
         calc,
         company: companyProfile,
         sections,
-        floorPlanSvgEl: offscreenFloorPlanRef.current,
+        floorPlanEntries: entries,
         topologySvgEl: targetTopo,
         hasFloorPlan,
       });
@@ -642,6 +742,8 @@ function WorkspaceShell() {
       notify(
         sections.floorPlan && !exportedFloorPlan
           ? 'PDF Único gerado (sem página em branco para planta vazia).'
+          : floorPlanCount > 1
+          ? `PDF Único exportado com ${floorPlanCount} plantas baixas.`
           : 'PDF Único exportado com capa e numeração unificada.'
       );
     } catch (err) {
@@ -655,6 +757,7 @@ function WorkspaceShell() {
   const runExportSinglePdf = async (docType: 'commercial' | 'floorPlan' | 'technical') => {
     setExportingPdf(true);
     try {
+      const entries = getFloorPlanPdfEntries();
       if (docType === 'commercial') {
         await exportCommercialProposalPdf(activeProject, calc, companyProfile);
         notify('Proposta Comercial.pdf exportada.');
@@ -663,13 +766,14 @@ function WorkspaceShell() {
           notify('Planta baixa vazia. Desenhe ou importe uma planta no Smart Plan.');
           return;
         }
-        const ok = await exportFloorPlanPdf(
-          offscreenFloorPlanRef.current,
-          activeProject,
-          'a4',
-          companyProfile
+        const ok = await exportFloorPlanPdf(entries, activeProject, 'a4', companyProfile);
+        notify(
+          ok
+            ? entries.length > 1
+              ? `Planta Baixa.pdf exportada com ${entries.length} plantas.`
+              : 'Planta Baixa.pdf exportada.'
+            : 'Não foi possível gerar a Planta Baixa.'
         );
-        notify(ok ? 'Planta Baixa.pdf exportada.' : 'Não foi possível gerar a Planta Baixa.');
       } else {
         const targetTopo = topologySvgRef.current || offscreenTopoRef.current;
         const result = await exportTechnicalReportPdf(
@@ -677,12 +781,14 @@ function WorkspaceShell() {
           calc,
           targetTopo,
           companyProfile,
-          offscreenFloorPlanRef.current,
+          entries,
           hasFloorPlan
         );
         notify(
           result.exportedFloorPlan
-            ? 'Relatório Técnico.pdf exportado com a Planta Baixa incluída.'
+            ? result.floorPlanCount > 1
+              ? `Relatório Técnico.pdf exportado com ${result.floorPlanCount} plantas baixas.`
+              : 'Relatório Técnico.pdf exportado com a Planta Baixa incluída.'
             : 'Relatório Técnico.pdf exportado.'
         );
       }
@@ -1001,6 +1107,14 @@ function WorkspaceShell() {
                     updateActiveProject((p) => ({ ...p, cabling: { ...p.cabling, slackPercent } }))
                   }
                   onOpenPdfCenter={openPdfCenter}
+                  onSheetBackgroundChange={(sheetId, dataUrl) => {
+                    setSheetBgMap((prev) => {
+                      const next = { ...prev };
+                      if (dataUrl) next[sheetId] = dataUrl;
+                      else delete next[sheetId];
+                      return next;
+                    });
+                  }}
                 />
               )}
               {activeTab === 'diagnostics' && (
@@ -1097,6 +1211,7 @@ function WorkspaceShell() {
           open={pdfCenterOpen}
           projectTitle={activeProject.projectTitle}
           hasFloorPlan={hasFloorPlan}
+          floorPlanReadyCount={floorPlanReadyCount}
           missingClientFields={missingPdfFields}
           exporting={exportingPdf}
           onClose={() => setPdfCenterOpen(false)}
@@ -1106,18 +1221,23 @@ function WorkspaceShell() {
           onExportSingle={(docType) => void runExportSinglePdf(docType)}
         />
 
-        {/* Offscreen Topology & Floor Plan SVGs so PDF export always captures crisp vector graphics from any tab */}
+        {/* Offscreen Topology & Floor Plan SVGs (one per sheet) so PDF export captures crisp vectors from any tab */}
         <div className="fixed -left-[9999px] top-0 pointer-events-none opacity-0" aria-hidden="true">
           <div className="w-[1120px]">
             <TopologySvgCanvas project={activeProject} calc={calc} svgRef={offscreenTopoRef} />
           </div>
-          <div style={{ width: activeProject.floorPlan.width }}>
-            <FloorPlanExportSvg
-              project={activeProject}
-              bgDataUrl={activeFloorPlanBg}
-              svgRef={offscreenFloorPlanRef}
-            />
-          </div>
+          {allFloorPlanSheets.map((sheet) => (
+            <div key={sheet.id} style={{ width: sheet.width }}>
+              <FloorPlanExportSvg
+                project={activeProject}
+                sheet={sheet}
+                bgDataUrl={sheetBgMap[sheet.id] || null}
+                svgRef={(el) => {
+                  offscreenFloorPlanRefs.current[sheet.id] = el;
+                }}
+              />
+            </div>
+          ))}
         </div>
       </div>
     </div>
